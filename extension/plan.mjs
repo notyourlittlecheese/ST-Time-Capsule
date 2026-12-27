@@ -82,18 +82,34 @@ export function mergeResources(a,b,c,resolve,links={}){
 }
 export function indexedMerge(a,b,c,resolve,p=''){
  if(same(a,c)||same(b,c))return b;
+ if(p.endsWith('/first_mes')&&same(a,b)&&!same(a,c))return resolve(p,a,b,c);
  if(same(a,b)&&!p.endsWith('/alternate_greetings')&&(!a||typeof a!=='object'||!c||typeof c!=='object'))return c;
  if([a,b,c].every(Array.isArray)){
   const key=['identifier','uid','id'].find(k=>[a,b,c].every(xs=>xs.every(x=>x?.[k]!=null)&&new Set(xs.map(x=>x[k])).size===xs.length));
   if(key){
    const maps=[a,b,c].map(xs=>new Map(xs.map(x=>[x[key],x])));
-   const order=[...new Set([...maps[1].keys(),...maps[2].keys(),...maps[0].keys()])];
+   const [base,mine,theirs]=maps.map(m=>[...m.keys()]);
+   const common=ids=>ids.filter(id=>maps.every(m=>m.has(id)));
+   const changed=ids=>!same(common(ids),common(base));
+   let primary=changed(theirs)&&!changed(mine)?theirs:mine;
+   if(changed(mine)&&changed(theirs)&&!same(common(mine),common(theirs))){
+    primary=resolve(p+'/排列顺序',base,mine,theirs);
+    if(!Array.isArray(primary)||primary.some(id=>!maps.some(m=>m.has(id)))||new Set(primary).size!==primary.length)throw Error('排列顺序需为已有编号的无重复数组');
+   }
+   const order=[...primary];
+   for(const ids of [mine,theirs,base]){
+    let prev;
+    for(const id of ids){
+     if(!order.includes(id))order.splice(prev===undefined?0:order.indexOf(prev)+1,0,id);
+     prev=id;
+    }
+   }
    return order.map(id=>indexedMerge(...maps.map(m=>m.get(id)),resolve,p+'/'+id)).filter(x=>x!==undefined);
   }
   if(p.endsWith('/alternate_greetings')){
    const out=[];
    for(let i=0;i<Math.max(a.length,b.length,c.length);i++){
-    const v=a[i]===undefined&&c[i]!==undefined&&!same(b[i],c[i])?resolve(p+'/'+i,a[i],b[i],c[i]):indexedMerge(a[i],b[i],c[i],resolve,p+'/'+i);
+    const v=!same(a[i],c[i])&&!same(b[i],c[i])?resolve(p+'/'+i,a[i],b[i],c[i]):indexedMerge(a[i],b[i],c[i],resolve,p+'/'+i);
     if(v!==undefined)out.push(v);
    }
    return out;

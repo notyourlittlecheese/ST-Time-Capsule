@@ -212,3 +212,20 @@ test('单项撤销限制范围，世界书不跨窗口，同类卡冲突在写�
  assert.throws(()=>checkRestore([rows[1],rows[1]],{},false,'openai'),/同名/);
  assert.deepEqual(undoRows(rows,undoScope(rows,true)),rows);
 });
+
+test('作者调整顺序与个人正文同时保留，双方重排需确认',()=>{
+ const build=ids=>({prompts:ids.map(identifier=>({identifier,content:identifier}))});
+ const a=build(['a','b','c']),b=structuredClone(a),c=build(['c','a','d','b']);
+ b.prompts[0].content='edit';
+ const out=mergeResources(a,b,c,assert.fail);
+ assert.equal(out.prompts[1].content,'edit');
+ assert.deepEqual(out.prompts.map(x=>x.identifier),['c','a','d','b']);
+ let seen=false;
+ const mixed=mergeResources(a,build(['b','a','c']),c,(p,old,mine,theirs)=>{seen=p.endsWith('/排列顺序');return theirs});
+ assert.ok(seen);assert.deepEqual(mixed,c);
+});
+test('作者改写首条和删除候选开场白均可拒绝',()=>{
+ const a={data:{first_mes:'start',alternate_greetings:['1','2']}},c={data:{first_mes:'new',alternate_greetings:['3']}};
+ assert.deepEqual(mergeResources(a,a,c,(_,old,mine)=>mine),a);
+ assert.deepEqual(mergeResources(a,a,c,(_,old,mine,theirs)=>theirs),c);
+});
