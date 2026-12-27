@@ -9,7 +9,7 @@ const run=promisify(execFile);
 export const info={id:'time-capsule',name:'时光胶囊',description:'Private local Git snapshots'};
 const trial=path.join(homedir(),'.st-capsule-trial');
 const formal=path.join(homedir(),'.st-time-capsule');
-const useTrial=!process.env.CAPSULE_REPO&&!existsSync(path.join(formal,'.git','HEAD'))&&existsSync(path.join(trial,'.git','HEAD'));
+const useTrial=!process.env.CAPSULE_REPO&&!existsSync(path.join(formal,'.git','HEAD'));
 const root=path.resolve(process.env.CAPSULE_DIR||(useTrial?trial:formal));
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const valid=s=>/^[a-f0-9]{40}$/.test(s);
@@ -182,6 +182,18 @@ async function tick(){
 }
 export function exit(){clearInterval(timer);timer=null;liveDirs=null}
 async function api(b,d){
+ if(b.op==='storage'||b.op==='initialize'){
+  const configured=!!process.env.CAPSULE_REPO;
+  const present=()=>existsSync(path.join(root,'.git','HEAD'));
+  const canInit=!configured&&(!existsSync(root)||(await fs.readdir(root)).length===0);
+  if(b.op==='initialize'&&!present()){
+   if(!canInit)throw Error('已配置远端或目录非空，未改动。请核对现有目录或克隆私库。');
+   await fs.mkdir(root,{recursive:true,mode:0o700});
+   await git('init','-b','main');
+   await git('-c','user.name=Capsule','-c','user.email=capsule@localhost','commit','--allow-empty','-m','初始化手机本地版本库');
+  }
+  return {ready:present(),canInit,configured,folder:root===trial?'~/.st-capsule-trial':root===formal?'~/.st-time-capsule':root};
+ }
  await ready();
  if(b.op==='auto'){
   await save(stateFile('prefs'),json({enabled:!!b.enabled}));

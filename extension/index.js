@@ -65,7 +65,25 @@ async function collect(rows){
  items.push({key:'combo/current',name:'配置组合',data:{role:role()?.avatar,user:user_avatar,locked:ctx().chatMetadata?.persona===user_avatar,global:[...selected_world_info],resources:items.map(x=>pick(x,['key','name','scopes']))}});
  return items;
 }
+async function storage(page){
+ const s=await api('storage');
+ if(s.ready)return true;
+ reset();el('h3','设置本地仓库');
+ el('p',s.folder);
+ if(s.canInit){
+  el('p','在手机上新建独立 Git 仓库。已有酒馆配置不会被修改，也不会上传到 GitHub。');
+  btn('初始化本地仓库',async()=>{
+   status('正在创建本地版本库…');await api('initialize');await page();
+  },main,'go');
+  status('等待初始化 · 只需操作一次');
+ }else{
+  el('p',s.configured?'已配置远端，请先把私库克隆到上面的目录。':'目录中已有其他文件，请检查目录。不会覆盖现有文件。');
+  status('未找到可用的 Git 仓库');
+ }
+ btn('重新检查',page);return false;
+}
 async function backup(){
+ if(!await storage(backup))return;
  reset();const id=identity(),rows=choices(),selected=[];
  el('h3','当前配置');el('p','按已保存状态归档 · 请先保存编辑器草稿');
  for(const x of rows){const i=check(({preset:'预设',world:'世界书',user:'User',card:'角色卡'}[x.key.split('/')[0]]||'配置')+'  ·  '+x.name,!x.optional);selected.push([x,i]);if(x.card)i.onchange=()=>selected.forEach(([r,b])=>{if(r.optional)b.checked=i.checked})}
@@ -290,6 +308,7 @@ async function historical(id,combo){
 }
 
 async function history(){
+ if(!await storage(history))return;
  reset();const h=await api('history');status(h.log.length+' 个历史提交');
  const q=field('搜索日期、提交说明或收藏名');
  const date=field('目标时间');date.type='datetime-local';
@@ -368,6 +387,7 @@ async function readInput(f){
  return {png,data:(await api('png',{png})).card};
 }
 async function author(){
+ if(!await storage(author))return;
  reset();el('h3','作者原版与个人修改');
  const h=await api('history'),saved=el('select');el('option','选择已归档的原版，或下方上传 A',saved).value='';
  for(const [key,m] of Object.entries(h.index.items))if(key.startsWith('author/'))el('option',m.name,saved).value=key;
@@ -446,6 +466,7 @@ async function author(){
  });
 }
 async function settings(){
+ if(!await storage(settings))return;
  reset();const list=await api('list');
  el('h3','开场白折叠行数');const lines=el('select');for(const n of [3,4,5])el('option',String(n),lines);lines.value=localStorage.getItem('tc-lines')||'4';lines.onchange=()=>localStorage.setItem('tc-lines',lines.value);
  el('h3','配套美化归档');
@@ -474,7 +495,12 @@ const pages={备份:backup,历史:history,合并:author,设置:settings};
 for(const [t,fn] of Object.entries(pages)){
  const b=btn(t,async()=>{for(const x of $('nav').children)x.classList.toggle('active',x===b);await fn()},$('nav'));
 }
-const launch=btn('时光胶囊',()=>{panel.showModal();$('nav button').click()},document.querySelector('#extensionsMenu')||document.body);
+const launch=el('div','',document.querySelector('#extensionsMenu')||document.body,'list-group-item flex-container flexGap5 interactable');
+launch.setAttribute('role','button');launch.tabIndex=0;launch.title='打开时光胶囊';
+el('i','',launch,'fa-solid fa-clock-rotate-left').setAttribute('aria-hidden','true');
+el('span','时光胶囊',launch);
+launch.onclick=()=>{panel.showModal();$('nav button').click()};
+launch.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();launch.click()}};
 launch.id='tc-launch';
 const settingsHost=document.querySelector('#extensions_settings');
 if(settingsHost){
@@ -497,7 +523,7 @@ function dirty(){
 for(const name of ['WORLDINFO_UPDATED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTER','WORLDINFO_SETTINGS_UPDATED','PERSONA_CHANGED','SETTINGS_UPDATED','CHARACTER_EDITED']){
  const event=ctx().eventTypes[name];if(event)ctx().eventSource.on(event,dirty);
 }
-api('diagnostics').then(x=>{localStorage.setItem(config,x.enabled?'yes':'no');if(x.enabled)api('scan').catch(e=>status(e.message))}).catch(e=>status(e.message));
+api('storage').then(async s=>{if(!s.ready){localStorage.setItem(config,'no');return}const x=await api('diagnostics');localStorage.setItem(config,x.enabled?'yes':'no');if(x.enabled)await api('scan')}).catch(e=>status(e.message));
 
 
 // Intercept only the same-origin mutation routes used by ST 1.19.1.

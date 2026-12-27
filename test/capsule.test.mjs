@@ -103,3 +103,20 @@ test('逐条接受作者新增开场白，保留已有开场白',()=>{
  const result=mergeResources(a,a,c,(path,old,mine,theirs)=>path.endsWith('/2')?theirs:mine);
  assert.deepEqual(result.data.alternate_greetings,['start','third']);
 });
+
+test('首次使用可以初始化空仓库，重复点击不改写历史',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'capsule-setup-'));
+ process.env.CAPSULE_DIR=dir;
+ const service=await import('../server/index.mjs?setup');
+ let post;await service.init({post:(_,fn)=>post=fn});
+ const call=op=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories:{}},body:{op}},{json:resolve,status(){return this}}));
+ await fs.writeFile(path.join(dir,'keep.txt'),'keep');
+ assert.ok((await call('initialize')).error);
+ await fs.unlink(path.join(dir,'keep.txt'));
+ assert.equal((await call('storage')).ready,false);
+ assert.equal((await call('initialize')).ready,true);
+ const head=await command(dir,'rev-parse','HEAD');
+ await call('initialize');assert.equal(await command(dir,'rev-parse','HEAD'),head);
+ assert.equal(await command(dir,'remote'),'');
+ service.exit();
+});

@@ -6,7 +6,7 @@
 #tc-panel header{justify-content:space-between;padding:12px 16px 0}
 #tc-panel nav{border-bottom:1px solid #e7e7ee}
 #tc-panel main{overflow:auto;padding:12px 16px;flex:1;min-height:0;text-align:left}
-#tc-panel button,#tc-launch{display:inline-flex;align-items:center;justify-content:center;text-align:center;white-space:nowrap;writing-mode:horizontal-tb;min-height:40px;min-width:0;border-radius:10px;padding:6px 10px;border:0;background:#edf0f7;color:#171624;cursor:pointer;font:500 14px system-ui}
+#tc-panel button{display:inline-flex;align-items:center;justify-content:center;text-align:center;white-space:nowrap;writing-mode:horizontal-tb;min-height:40px;min-width:0;border-radius:10px;padding:6px 10px;border:0;background:#edf0f7;color:#171624;cursor:pointer;font:500 14px system-ui}
 #tc-panel nav button,#tc-panel footer button{flex:1}
 #tc-panel button.active,#tc-panel button.go{background:#cedff5}
 #tc-panel button:disabled{opacity:.5}
