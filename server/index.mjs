@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -6,7 +7,10 @@ import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
 const run=promisify(execFile);
 export const info={id:'time-capsule',name:'时光胶囊',description:'Private local Git snapshots'};
-const root=path.resolve(process.env.CAPSULE_DIR||path.join(homedir(),'.st-time-capsule'));
+const trial=path.join(homedir(),'.st-capsule-trial');
+const formal=path.join(homedir(),'.st-time-capsule');
+const useTrial=!process.env.CAPSULE_REPO&&!existsSync(path.join(formal,'.git','HEAD'))&&existsSync(path.join(trial,'.git','HEAD'));
+const root=path.resolve(process.env.CAPSULE_DIR||(useTrial?trial:formal));
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const valid=s=>/^[a-f0-9]{40}$/.test(s);
 const json=x=>JSON.stringify(x,null,2)+'\n';

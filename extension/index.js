@@ -476,6 +476,12 @@ for(const [t,fn] of Object.entries(pages)){
 }
 const launch=btn('时光胶囊',()=>{panel.showModal();$('nav button').click()},document.querySelector('#extensionsMenu')||document.body);
 launch.id='tc-launch';
+const settingsHost=document.querySelector('#extensions_settings');
+if(settingsHost){
+ const group=el('div','',settingsHost,'extension_container');
+ const open=btn('时光胶囊',()=>launch.click(),group,'menu_button menu_button_icon');
+ open.id='tc-settings-launch';open.style.cssText='display:flex;align-items:center;justify-content:center;white-space:nowrap;width:100%;min-height:42px;margin:6px 0';
+}
 if(launch.parentElement===document.body)launch.style.cssText='position:fixed;right:12px;bottom:64px;z-index:1001';
 let staging,restoring=false;
 async function stage(){
