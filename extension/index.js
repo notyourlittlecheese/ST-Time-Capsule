@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.9</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.10</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -200,9 +200,38 @@ function preview(data){
   btn('渲染',()=>{const f=el('iframe');f.setAttribute('sandbox','');f.srcdoc='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'+t.replace(/<meta\b[^>]*>/gi,'')},bar);
  }
 }
+function readable(value,parent,cls=''){
+ if(typeof value==='string'||value==null||typeof value!=='object'){
+  el('pre',value===undefined?'（无此项）':value===''?'（空文本）':String(value),parent,cls);
+  return;
+ }
+ if(!Object.keys(value).length){el('pre',JSON.stringify(value),parent,cls);return}
+ const rows=Array.isArray(value)?value:value.prompts||Object.values(value.entries||{});
+ if(Array.isArray(rows)&&rows.length){
+  for(const [i,row] of rows.entries()){
+   const box=el('details','',parent);
+   el('summary',row?.comment||row?.name||row?.identifier||'第 '+(i+1)+' 项',box);
+   readable(row,box,cls);
+  }
+ }else{
+  const source=value.data?.name?value.data:value;
+  for(const [key,v] of Object.entries(source)){
+   if(typeof v==='string'||v===null||typeof v!=='object'){
+    el('strong',key,parent);readable(v,parent,cls);
+   }else if(!Object.keys(v).length){
+    el('pre',key+' · '+JSON.stringify(v),parent,cls);
+   }else{
+    const box=el('details','',parent);el('summary',key,box);
+    box.ontoggle=()=>{if(box.open&&box.children.length===1)readable(v,box,cls)};
+   }
+  }
+ }
+ const raw=el('details','',parent);el('summary','查看原始 JSON',raw);
+ raw.ontoggle=()=>{if(raw.open&&!raw.querySelector('pre'))el('pre',JSON.stringify(value,null,2),raw,cls)};
+}
 function diff(a,b){
  const d=changes(a,b);el('h3',d.length+' 处差异 '+summary(a,b));
- for(const x of d){const box=el('details');el('summary',x.path,box);el('pre',JSON.stringify(x.old,null,2)??'无',box,'old');el('pre',JSON.stringify(x.value,null,2)??'无',box,'new')}
+ for(const x of d){const box=el('details');el('summary',x.path,box);el('strong','修改前',box);readable(x.old,box,'old');el('strong','修改后',box);readable(x.value,box,'new')}
 }
 
 async function applyRows(rows,combo,full){
@@ -386,7 +415,7 @@ async function library(){
      reset();btn('返回文件',library);el('h3',name);
      btn('下载',()=>download(name,r.png?new Blob([Uint8Array.from(atob(r.png),c=>c.charCodeAt(0))],{type:'image/png'}):r.data));
      if(r.png)preview(r.data);
-     el('pre',JSON.stringify(r.data,null,2));
+     readable(r.data,main);
     },box);
    }
   }
@@ -467,7 +496,7 @@ async function history(){
      for(const r of pack.resources)btn('下载 '+r.kind,()=>download(r.name,r.data),d);
     },actions);
     if(meta.ext)btn('原附件',async()=>download(meta.name+'.'+meta.ext,new Blob([Uint8Array.from(atob((await api('binary',{id,key})).base64),c=>c.charCodeAt(0))])),actions);
-    btn('查看',async()=>{const data=await get();preview(data);el('pre',JSON.stringify(data,null,2),d)},actions);
+    btn('查看',async()=>{const data=await get();preview(data);readable(data,d)},actions);
     if(otherIndex.items[key])btn('对比',async()=>{const a=await get(),b=(await api('get',{id:other,key})).data;el('h3',meta.name+' · 选定版本 → 对照版');diff(a,b);main.lastElementChild?.scrollIntoView()},actions);
     if(k==='saved-preset'&&key.split('/')[1]===ctx().mainApi)btn('恢复预设',async()=>restore([{key:'preset/'+ctx().mainApi,name:meta.name,data:await get(),id}]),actions);
     if(['preset','world','regex','model','self','theme','scripts','policy','card','library','user'].includes(k)){
@@ -579,18 +608,36 @@ async function author(){
    reset();btn('返回',author);
    const conflicts=new Map();
    mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
-    el('h3',p);const select=el('select');
+    const entry=/^\/entries\/([^/]+)\/content$/.exec(p)?.[1];
+    const title=b.data.entries?.[entry]?.comment||c.data.entries?.[entry]?.comment||a.data.entries?.[entry]?.comment;
+    el('h3',entry?'条目 '+entry+' · '+(title||'正文'):p);
+    const plain=!p.startsWith('拆分/')&&[old,mine,theirs].some(x=>typeof x==='string')&&[old,mine,theirs].every(x=>x===undefined||typeof x==='string');
+    const select=el('select');
     if(/\/(first_mes|alternate_greetings\/\d+)$/.test(p)&&typeof theirs==='string')preview({first_mes:theirs});
-    const opts=p.startsWith('拆分/')?['保留个人条目','按下方 JSON 数组手动合并']:['保留我的','采用作者','手动编辑 JSON'];
+    const opts=p.startsWith('拆分/')?['保留个人条目','按下方 JSON 数组手动合并']:['保留我的','采用作者',plain?'手动编辑正文':'手动编辑 JSON'];
     opts.forEach(t=>el('option',t,select));
-    const edit=el('textarea');edit.value=JSON.stringify(mine??null,null,2);edit.rows=5;
-    const d=el('details');el('summary','查看共同原版和作者新版',d);el('pre',JSON.stringify([old,theirs],null,2),d);
+    const edit=el('textarea');edit.value=plain?(mine??theirs??''):JSON.stringify(mine??null,null,2);edit.rows=7;
+    edit.setAttribute('aria-label',plain?'手动编辑正文':'手动编辑 JSON');
+    const shown=el('div');
+    const refresh=()=>{
+     const manual=select.selectedIndex===opts.length-1;
+     edit.hidden=!manual;shown.hidden=manual;shown.replaceChildren();
+     if(!manual)readable(select.selectedIndex===0?mine:theirs,shown);
+    };
+    select.onchange=refresh;refresh();
+    const d=el('details');el('summary','对照三个版本',d);
+    for(const [label,v] of [['A · 共同原版',old],['B · 我的版本',mine],['C · 作者新版',theirs]]){
+     el('strong',label,d);readable(v,d);
+    }
+    if(plain){const raw=el('details','',d);el('summary','查看原始 JSON',raw);el('pre',JSON.stringify({old,mine,theirs},null,2),raw)}
     const persist=check('后续优先保留我的修改',keep.has(p));
-    conflicts.set(p,{select,edit,persist});return mine;
+    conflicts.set(p,{select,edit,persist,plain});return mine;
    },links);
    const result=()=>mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
-    const {select,edit,persist}=conflicts.get(p);if(persist.checked)keep.add(p);else keep.delete(p);
-    return select.selectedIndex===0?mine:select.selectedIndex===2||p.startsWith('拆分/')?JSON.parse(edit.value):theirs;
+    const {select,edit,persist,plain}=conflicts.get(p);if(persist.checked)keep.add(p);else keep.delete(p);
+    if(select.selectedIndex===0)return mine;
+    if(select.selectedIndex===1&&!p.startsWith('拆分/'))return theirs;
+    return plain?edit.value:JSON.parse(edit.value);
    },links);
    status(conflicts.size+' 处需要核对 · 合并后请检查脚本和开场白');
    btn('预览结果',()=>diff(b.data,result()));
