@@ -30,3 +30,8 @@
 #tc-panel details button{margin:3px}
 #tc-panel footer{overflow-x:auto}
 @media(max-width:370px){#tc-panel button{font-size:13px;padding:5px 7px}#tc-panel footer{gap:4px;padding:8px}}
+
+#tc-panel .tc-picker{display:flex;align-items:center;gap:10px;margin:6px 0 14px}
+#tc-panel .tc-picker button{flex:none}
+#tc-panel .tc-picker span{overflow-wrap:anywhere;color:#50586c;font-size:14px}
+#tc-panel [hidden]{display:none!important}
