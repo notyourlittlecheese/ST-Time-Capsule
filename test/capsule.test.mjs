@@ -120,3 +120,35 @@ test('首次使用可以初始化空仓库，重复点击不改写历史',async(
  assert.equal(await command(dir,'remote'),'');
  service.exit();
 });
+
+import {joinHistory} from '../connect.mjs';
+test('接入独立私库、读取旧快照、按清单浏览、重复接入及冲突保护',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-private-'));
+ const git=(...args)=>command(dir,'-c','user.name=Test','-c','user.email=test@localhost',...args);
+ await git('init','-b','main');
+ await fs.mkdir(path.join(dir,'presets'));
+ await fs.writeFile(path.join(dir,'presets','测试.json'),'{"prompts":[]}');
+ await fs.writeFile(path.join(dir,'other.json'),'{}');
+ await git('add','.');await git('commit','-m','private');
+ const old=await command(root,'rev-parse','HEAD');
+ assert.equal(await joinHistory(dir,root),true);
+ const tip=await git('rev-parse','HEAD');
+ assert.equal(await joinHistory(dir,root),false);
+ assert.equal(await git('rev-parse','HEAD'),tip);
+ assert.equal(await command(root,'rev-parse','HEAD'),old);
+ process.env.CAPSULE_DIR=dir;
+ const service=await import('../server/index.mjs?private');
+ let post;await service.init({post:(_,fn)=>post=fn});
+ const call=body=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories:{}},body},{json:resolve,status(){return this}}));
+ const {files}=await call({op:'library'});
+ assert.equal(files.length,1);
+ assert.deepEqual((await call({op:'resource',...files[0]})).data,{prompts:[]});
+ assert.ok((await call({op:'resource',...files[0],path:'../other.json'})).error);
+ assert.ok((await call({op:'resource',...files[0],oid:await git('rev-parse','HEAD:other.json')})).error);
+ assert.ok((await call({op:'history'})).log.some(([id])=>id===old));
+ assert.ok((await call({op:'index',id:old})).items);
+ service.exit();
+ await command(root,'-c','user.name=Test','-c','user.email=test@localhost','commit','--allow-empty','-m','new');
+ await assert.rejects(joinHistory(dir,root),/独立快照/);
+ assert.equal(await git('rev-parse','HEAD'),tip);
+});

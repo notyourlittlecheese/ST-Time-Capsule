@@ -2,7 +2,7 @@
 
 SillyTavern 1.19.1 手机端预览版。配套前端扩展与 Node.js 服务端插件，使用独立私有 Git 工作区。参见 [产品设计](docs/PRD.md)。未在真实 Termux 设备上联调，请先用测试角色和测试私库验证。
 
-## 0.2.2 · 已安装用户更新
+## 0.2.5 · 已安装用户更新
 
 停止酒馆，在 Termux 运行以下命令，然后使用原启动脚本重启酒馆并刷新页面。
 
@@ -27,37 +27,22 @@ bash trial.sh
 
 已克隆时在代码目录运行 git pull --ff-only 再执行 bash trial.sh。安装完成后可用自己的脚本启动同一份酒馆。未设置 CAPSULE_DIR 和 CAPSULE_REPO、也没有正式工作区时，会自动使用已有的试用仓库。历史在 ~/.st-capsule-trial，脚本不设置 GitHub 远端。若使用多账号，运行前设置 CAPSULE_USER 为正确的酒馆用户 handle。首次打开顶部扩展设置或输入框左侧魔杖菜单 → 时光胶囊，查看预设、世界书、自检、助手和主题是否列出，点一键备份并在历史中检查。出现「仅保存在本地」符合预期。重复备份应提示没有变化。随后用测试卡试恢复和撤销。
 
-## 正式私库安装
+## 接入已有 GitHub 私库
 
-先停掉酒馆。以下命令假设酒馆位于 ~/SillyTavern，按实际位置修改。使用已有的私有数据仓库，代码仓库和数据目录必须分开。GitHub CLI 登录由手机本地完成。
+停止酒馆并按上方步骤更新。首次安装需先克隆本插件并安装前后端，确认 config.yaml 中 enableServerPlugins 已开启。将 owner/private-repo 替换为你的私库，要求已有 main 默认分支和推送权限。
 
 ~~~bash
+cd ~/ST-Time-Capsule
 pkg install git gh
 gh auth login --hostname github.com --git-protocol https --web
-gh auth setup-git
-cd ~
-git clone https://github.com/notyourlittlecheese/ST-Time-Capsule.git
-cd ST-Time-Capsule
-node --test test/capsule.test.mjs
-bash install.sh "$HOME/SillyTavern"
+node connect.mjs owner/private-repo
 ~~~
 
-在酒馆 config.yaml 开启 enableServerPlugins: true。首次运行前，将下面的 owner/private-repo 替换为自己的私有仓库，需已有 main 分支。只在第一次执行 clone。备份文件保留在 Termux 私有目录。
+连接脚本用 gh 确认仓库权限，克隆到临时目录，合并 ~/.st-capsule-trial 中已提交的快照并校验，最后启用 ~/.st-time-capsule。原试用库留在原处。未保存的编辑和自动归档队列不迁移，请先完成备份。若两边已有独立的 capsule 历史则停止，保留现场供核对。连接过程不会推送。请预留足够空间容纳克隆和临时历史包。
 
-~~~bash
-export CAPSULE_REPO='owner/private-repo'
-gh repo view "$CAPSULE_REPO" --json isPrivate
-~~~
+成功后用自己的脚本重启，避免用 trial.sh 或旧的 CAPSULE_DIR、CAPSULE_REPO 覆盖新设置。默认仅允许 default-user，其他账号用 CAPSULE_USER 指定单一用户。先到历史核对旧快照和「仓库文件」，再到设置点击「同步重试」。后续新备份会尝试推送，失败时可重试。远端新增提交需手动核对并更新本地克隆，插件不会强推。
 
-确认 isPrivate 为 true 后执行。
-
-~~~bash
-git clone "https://github.com/$CAPSULE_REPO.git" "$HOME/.st-time-capsule"
-cd "$HOME/SillyTavern"
-bash start.sh
-~~~
-
-每次启动需在同一终端先设置 CAPSULE_REPO，可放进自己的启动脚本。默认仅允许 default-user。其他账号用 CAPSULE_USER 指定单一用户。CAPSULE_DIR 可指定专用克隆目录。未配置远端时只做本地提交，推送失败可在设置重试。不会强推。远端有新提交时先在专用目录手动核对并合并。不要在该目录放其他工作或配置公开镜像。
+「仓库文件」读取本地 main 已提交的 presets、worldbooks、characters、styles、regex 内的 JSON 和角色 PNG。可浏览、下载，也能在合并页分别选作 A、B、C。分类文件不会直接载入酒馆。JSON 下载会重新排版，PNG 保留原文件。
 
 ## 操作说明
 

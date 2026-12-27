@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import {existsSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -11,6 +11,8 @@ const trial=path.join(homedir(),'.st-capsule-trial');
 const formal=path.join(homedir(),'.st-time-capsule');
 const useTrial=!process.env.CAPSULE_REPO&&!existsSync(path.join(formal,'.git','HEAD'));
 const root=path.resolve(process.env.CAPSULE_DIR||(useTrial?trial:formal));
+const marker=path.join(root,'.git','tc-repository');
+const repoSlug=process.env.CAPSULE_REPO||(existsSync(marker)?readFileSync(marker,'utf8').trim():'');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const valid=s=>/^[a-f0-9]{40}$/.test(s);
 const json=x=>JSON.stringify(x,null,2)+'\n';
@@ -65,7 +67,7 @@ const file=(key,ext='json')=>'capsule/objects/'+hash(key)+'.'+ext;
 const manifest='capsule/index.json';
 async function current(){return JSON.parse((await read(path.join(root,manifest)))?.toString()||'{"items":{},"stars":{},"folders":{}}')}
 async function sync(){
- const slug=process.env.CAPSULE_REPO;
+ const slug=repoSlug;
  if(!slug)return false;
  const token=process.env.CAPSULE_TOKEN||(await run('gh',['auth','token','--hostname','github.com'])).stdout.trim();
  if(!/^[\w.-]+\/[\w.-]+$/.test(slug))throw Error('仓库格式不正确');
@@ -85,7 +87,7 @@ async function publish(){
   if(await sync()){
    const id=await git('rev-parse','HEAD');
    await save(stateFile('sync'),json({id,time:Date.now()}));
-   return {synced:true,url:'https://github.com/'+process.env.CAPSULE_REPO+'/commit/'+id};
+   return {synced:true,url:'https://github.com/'+repoSlug+'/commit/'+id};
   }
  }catch{}
  return {synced:false,warning:'等待同步，请检查网络、私库权限和分支差异'};
@@ -178,12 +180,12 @@ async function tick(){
  }
  await api({op:'scan'},liveDirs);
  const syncState=await state('sync');
- if(process.env.CAPSULE_REPO&&syncState.id!==await git('rev-parse','HEAD'))await publish();
+ if(repoSlug&&syncState.id!==await git('rev-parse','HEAD'))await publish();
 }
 export function exit(){clearInterval(timer);timer=null;liveDirs=null}
 async function api(b,d){
  if(b.op==='storage'||b.op==='initialize'){
-  const configured=!!process.env.CAPSULE_REPO;
+  const configured=!!repoSlug;
   const present=()=>existsSync(path.join(root,'.git','HEAD'));
   const canInit=!configured&&(!existsSync(root)||(await fs.readdir(root)).length===0);
   if(b.op==='initialize'&&!present()){
@@ -195,6 +197,19 @@ async function api(b,d){
   return {ready:present(),canInit,configured,folder:root===trial?'~/.st-capsule-trial':root===formal?'~/.st-time-capsule':root};
  }
  await ready();
+ if(b.op==='library'||b.op==='resource'){
+  const tree=await git('ls-tree','-r','-z','HEAD','--','presets','worldbooks','characters','styles','regex');
+  const files=tree.split('\0').flatMap(row=>{
+   const match=/^100(?:644|755) blob ([a-f0-9]{40})\t([^\r\n\t]+\.(?:json|png))$/i.exec(row);
+   return match?[{oid:match[1],path:match[2]}]:[];
+  });
+  if(b.op==='library')return {files};
+  const entry=files.find(x=>x.path===b.path&&x.oid===b.oid);
+  if(!entry)throw Error('文件不在当前归档中，请刷新列表');
+  const {stdout}=await run('git',['-C',root,'cat-file','blob',entry.oid],{encoding:'buffer',maxBuffer:64000000});
+  if(/\.png$/i.test(entry.path))return {png:stdout.toString('base64'),data:cardData(stdout)};
+  return {data:JSON.parse(stdout.toString().replace(/^\uFEFF/,''))};
+ }
  if(b.op==='auto'){
   await save(stateFile('prefs'),json({enabled:!!b.enabled}));
   if(!b.enabled)await fs.rm(stateFile('draft'),{force:true});

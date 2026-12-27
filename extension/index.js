@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.4</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.5</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -350,9 +350,37 @@ async function historical(id,combo){
  return rows;
 }
 
+const categories={presets:'预设',characters:'角色卡与角色世界书',worldbooks:'全局世界书',styles:'美化与脚本',regex:'全局正则'};
+async function library(){
+ const token=pageToken,{files=[]}=await api('library');if(token!==pageToken)return;
+ reset();btn('返回历史',history);status('仓库文件 · '+files.length+' 份');
+ const q=field('搜索名称或目录'),list=el('div');
+ if(!files.length)el('p','当前仓库没有分类文件。连接私库后可在这里查看原版与个人版。');
+ q.oninput=()=>{
+  list.replaceChildren();
+  for(const [dir,title] of Object.entries(categories)){
+   const rows=files.filter(f=>(f.path.startsWith('worldbooks/characters/')?dir==='characters':f.path.startsWith(dir+'/'))&&f.path.toLowerCase().includes(q.value.trim().toLowerCase()));
+   if(!rows.length)continue;
+   el('h3',title+' · '+rows.length,list);
+   for(const f of rows){
+    const box=el('details','',list);el('summary',f.path.replace(/^worldbooks\/characters\//,'角色世界书/').replace(new RegExp('^'+dir+'/'),''),box);
+    btn('查看内容',async()=>{
+     const r=await api('resource',f);
+     if(token!==pageToken||!box.isConnected)return;
+     const name=f.path.split('/').pop();
+     reset();btn('返回文件',library);el('h3',name);
+     btn('下载',()=>download(name,r.png?new Blob([Uint8Array.from(atob(r.png),c=>c.charCodeAt(0))],{type:'image/png'}):r.data));
+     if(r.png)preview(r.data);
+     el('pre',JSON.stringify(r.data,null,2));
+    },box);
+   }
+  }
+ };q.oninput();
+}
 async function history(){
  if(!await storage(history))return;
  const token=pageToken,h=await api('history');if(token!==pageToken)return;reset();status(h.log.length+' 个历史提交');if(!h.log.length)el('p','还没有本地快照。请先到备份页创建第一份。');
+ btn('仓库文件',library);
  const q=field('搜索日期、提交说明或收藏名');
  const date=field('目标时间');date.type='datetime-local';
  const compare=el('select');el('option','与最新归档对比',compare).value='';
@@ -450,19 +478,32 @@ async function author(){
  for(const [key,m] of Object.entries(h.index.items))if(key.startsWith('author/'))el('option',m.name,saved).value=key;
  const label=field('系列名，用于记住原版和关联');
  saved.onchange=()=>label.value=h.index.items[saved.value]?.name||'';
- const inputs=['A · 作者旧版，可批量归档','B · 个人当前版','C · 作者新版'].map((t,i)=>{el('p',t);return filePicker(['选择旧版','选择个人版','选择新版'][i],'.json,.png',i===0)});
+ const {files:catalog=[]}=await api('library');if(token!==pageToken)return;
+ const picks=[];
+ const inputs=['A · 作者旧版，可批量归档','B · 个人当前版','C · 作者新版'].map((t,i)=>{el('p',t);
+ const pick=el('select');picks.push(pick);pick.hidden=!catalog.length;
+ el('option','从仓库选择，或使用下方文件',pick).value='';
+ for(const f of catalog)el('option',f.path,pick).value=f.path;
+ const input=filePicker(['选择旧版','选择个人版','选择新版'][i],'.json,.png',i===0);
+ pick.onchange=()=>{if(pick.value){input.value='';input.onchange();if(!i)saved.value=''}};
+ input.addEventListener('change',()=>{if(input.files.length){pick.value='';if(!i)saved.value=''}});
+ return input});
+ saved.addEventListener('change',()=>{if(saved.value){picks[0].value='';inputs[0].value='';inputs[0].onchange()}});
+ const chosen=i=>catalog.find(f=>f.path===picks[i].value);
+ const getInput=i=>chosen(i)?api('resource',chosen(i)):inputs[i].files[0]?readInput(inputs[i].files[0]):null;
  btn('归档 A',async()=>{
-  const files=[...inputs[0].files];if(!files.length)throw Error('请先选原版');
+  const files=[...inputs[0].files];if(!files.length&&!chosen(0))throw Error('请先选原版');
   const items=[];
+  if(chosen(0)){const name=label.value.trim()||chosen(0).path.split('/').pop();items.push({key:'author/'+name,name,...await getInput(0)})}
   for(const f of files){const name=files.length===1&&label.value.trim()||f.name;items.push({key:'author/'+name,name,...await readInput(f)})}
   if(items.some(x=>h.index.items[x.key])&&!confirm('已有同名原版，保存为更新版本？'))return;
   show(await api('backup',{items,note:'导入作者原版'}));preview(items[0].data);
  });
  btn('比较与合并',async()=>{
-  let [a,b,c]=await Promise.all(inputs.map(i=>i.files[0]?readInput(i.files[0]):null));if(!b||!c)throw Error('请提供个人版和作者新版');
+  let [a,b,c]=await Promise.all([0,1,2].map(getInput));if(!b||!c)throw Error('请提供个人版和作者新版');
   const read=async key=>(await api('get',{id:h.log[0][0],key})).data;
   if(!a&&saved.value)a={data:await read(saved.value)};
-  const name=label.value.trim()||inputs[0].files[0]?.name||inputs[1].files[0].name;
+  const name=label.value.trim()||inputs[0].files[0]?.name||chosen(0)?.path.split('/').pop()||inputs[1].files[0]?.name||chosen(1).path.split('/').pop();
   const mk='mapping/'+name,prior=h.index.items[mk]?await read(mk):{};
   reset();btn('返回',author);el('h3',name);
   if(!a){status('缺少共同原版 · 仅展示差异');preview(c.data);diff(b.data,c.data);return}
