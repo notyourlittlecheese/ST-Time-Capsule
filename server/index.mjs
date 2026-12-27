@@ -5,6 +5,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
+import {verify,credential,transfer,urlFor,Notice} from './remote.mjs';
 const run=promisify(execFile);
 export const info={id:'time-capsule',name:'时光胶囊',description:'Private local Git snapshots'};
 const trial=path.join(homedir(),'.st-capsule-trial');
@@ -69,15 +70,11 @@ async function current(){return JSON.parse((await read(path.join(root,manifest))
 async function sync(){
  const slug=repoSlug;
  if(!slug)return false;
- const token=process.env.CAPSULE_TOKEN||(await run('gh',['auth','token','--hostname','github.com'])).stdout.trim();
- if(!/^[\w.-]+\/[\w.-]+$/.test(slug))throw Error('仓库格式不正确');
- const url='https://github.com/'+slug+'.git';
- if(await git('remote','get-url','--push','origin')!==url)throw Error('远端地址不一致');
- const res=await fetch('https://api.github.com/repos/'+slug,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)});
- const repo=await res.json();
- if(!res.ok||repo.private!==true||repo.full_name.toLowerCase()!==slug.toLowerCase())throw Error('未确认私有仓库');
- const auth=Buffer.from('x-access-token:'+token).toString('base64');
- await run('git',['-C',root,'push','origin','HEAD:refs/heads/main'],{env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.https://github.com/.extraheader',GIT_CONFIG_VALUE_0:'Authorization: Basic '+auth},timeout:90000});
+ const url=urlFor(slug);
+ if(await git('remote','get-url','origin')!==url||await git('remote','get-url','--push','--all','origin')!==url)throw new Notice('远端地址不一致，已停止推送');
+ const token=await credential(root);
+ await verify(slug,token);
+ await transfer(slug,token,['push','origin','HEAD:refs/heads/main'],root,'推送');
  return true;
 }
 const stateFile=name=>path.join(root,'.git','tc-'+name+'.json');
@@ -89,8 +86,8 @@ async function publish(){
    await save(stateFile('sync'),json({id,time:Date.now()}));
    return {synced:true,url:'https://github.com/'+repoSlug+'/commit/'+id};
   }
- }catch{}
- return {synced:false,warning:'等待同步，请检查网络、私库权限和分支差异'};
+ }catch(e){return {synced:false,warning:e instanceof Notice?e.message:'同步未完成，请检查本机仓库'}}
+ return {synced:false,warning:'尚未设置远端'};
 }
 async function commit(m,msg){
  const catalog=['# 时光胶囊 · 资源索引',''];

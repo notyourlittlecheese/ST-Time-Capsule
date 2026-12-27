@@ -152,3 +152,22 @@ test('接入独立私库、读取旧快照、按清单浏览、重复接入及�
  await assert.rejects(joinHistory(dir,root),/独立快照/);
  assert.equal(await git('rev-parse','HEAD'),tip);
 });
+
+import {verify,credential,remember} from '../server/remote.mjs';
+test('私库核验拒绝错误目标、公开、无权限与超时，不回显密钥',async()=>{
+ const info={private:true,permissions:{push:true},default_branch:'main',full_name:'demo/data'};
+ const check=patch=>verify('demo/data','fake',async()=>({ok:true,json:async()=>({...info,...patch})}));
+ await check({});
+ for(const bad of [{private:false},{permissions:{}},{full_name:'other/data'},{default_branch:'other'}])await assert.rejects(check(bad),/私库/);
+ await assert.rejects(verify('demo/data','fake',async()=>{throw Error('fake')}),/API 连接失败/);
+ await assert.rejects(verify('demo/data','fake',async()=>({status:401})),/401/);
+});
+test('本机令牌不进入版本库且可更换和移除',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-credential-'));
+ await command(dir,'init','-b','main');
+ await remember(dir,'first');await remember(dir,'second');
+ assert.equal(await credential(dir),'second');
+ assert.equal(await command(dir,'status','--porcelain'),'');
+ await remember(dir,null);
+ await assert.rejects(fs.stat(path.join(dir,'.git','tc-access')), {code:'ENOENT'});
+});

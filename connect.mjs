@@ -4,6 +4,7 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {credential,remember,verify,transfer,urlFor,Notice} from './server/remote.mjs';
 const exec=promisify(execFile);
 const run=async(bin,args,cwd)=>(await exec(bin,args,{cwd,timeout:180000,maxBuffer:32*1024*1024,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}})).stdout.trimEnd();
 const git=(cwd,...args)=>run('git',args,cwd);
@@ -27,27 +28,38 @@ export async function joinHistory(dir,trial){
 }
 async function connect(){
  const slug=process.argv[2];
- if(!/^[\w.-]+\/[\w.-]+$/.test(slug||''))throw Error('请指定 用户名/私库名');
- const info=JSON.parse(await run('gh',['api','repos/'+slug]));
- if(!info.private||info.full_name.toLowerCase()!==slug.toLowerCase()||!info.permissions?.push||info.default_branch!=='main')throw Error('请确认目标是可写、默认分支为 main 的私库。');
+ const url=urlFor(slug);
  const home=os.homedir(),target=path.join(home,'.st-time-capsule'),trial=path.join(home,'.st-capsule-trial');
- const url='https://github.com/'+slug+'.git';
+ const manual=process.argv[3]==='--stdin';
+ let token='';
+ if(manual){
+  if(process.stdin.isTTY)throw new Notice('请用 bash connect-token.sh 输入令牌');
+  for await(const piece of process.stdin)token+=piece;
+  token=token.trim();
+  if(!/^github_pat_[A-Za-z0-9_]+$/.test(token))throw new Notice('仅支持 GitHub 细粒度令牌');
+ }else token=await credential();
+ console.log('1/3 核验私库和账号权限…');
+ await verify(slug,token);
+ console.log('2/3 检查本机目录，首次接入将克隆私库…');
  if(await exists(target)){
   if(await git(target,'remote','get-url','origin')!==url||await git(target,'remote','get-url','--push','origin')!==url)throw Error('已存在不同的工作区，未覆盖。');
   if(await git(target,'branch','--show-current')!=='main'||await git(target,'status','--porcelain'))throw Error('正式工作区含未提交内容或不在 main，已停止。');
   if(await exists(path.join(trial,'capsule','index.json'))&&!await git(target,'branch','--contains',await git(trial,'rev-parse','HEAD'),'--list','main'))throw Error('已有正式库未包含当前试用历史，已停止。');
+  await remember(target,manual?token:null);
   await fs.writeFile(path.join(target,'.git','tc-repository'),slug,{mode:0o600});
   console.log('已确认现有私库。使用原脚本启动酒馆即可。');return;
  }
  const dir=await fs.mkdtemp(path.join(home,'.tc-connect-'));
  try{
-  await run('git',['-c','credential.helper=','-c','credential.helper=!gh auth git-credential','clone','--single-branch','--branch','main',url,dir]);
+  await transfer(slug,token,['clone','--single-branch','--branch','main',url,dir],home,'克隆');
+  console.log('3/3 校验并合并试用历史…');
   const remote=await git(dir,'rev-parse','HEAD');
   const imported=await joinHistory(dir,trial);
+  await remember(dir,manual?token:null);
   await fs.writeFile(path.join(dir,'.git','tc-repository'),slug,{mode:0o600});
   await fs.writeFile(path.join(dir,'.git','tc-sync.json'),JSON.stringify({id:remote,time:Date.now()}));
   await fs.rename(dir,target);
   console.log('已接入 '+slug+'。'+(imported?'手机快照已合并到本地，尚未推送。':'私库已就绪。')+'重启后进入历史 → 仓库文件。');
- }catch(e){console.error('连接未完成，临时目录保留在 '+dir);throw e}
+ }catch(e){await remember(dir,null).catch(()=>{});console.error('连接未完成，临时目录保留在 '+dir);throw e}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))connect().catch(e=>{console.error(e.code?'连接失败，请检查 git、gh auth status、网络和已有工作区。':e.message);process.exitCode=1});

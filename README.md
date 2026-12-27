@@ -2,7 +2,7 @@
 
 SillyTavern 1.19.1 手机端预览版。配套前端扩展与 Node.js 服务端插件，使用独立私有 Git 工作区。参见 [产品设计](docs/PRD.md)。未在真实 Termux 设备上联调，请先用测试角色和测试私库验证。
 
-## 0.2.5 · 已安装用户更新
+## 0.2.6 · 已安装用户更新
 
 停止酒馆，在 Termux 运行以下命令，然后使用原启动脚本重启酒馆并刷新页面。
 
@@ -13,6 +13,24 @@ bash install.sh ~/SillyTavern
 ~~~
 
 打开魔杖菜单或顶部扩展设置中的「时光胶囊」。没有本地仓库时，点击「初始化本地仓库」。默认使用 ~/.st-capsule-trial，已有正式仓库优先。仅允许在未配置远端且目录为空时初始化。已配置远端的用户按下方私库安装流程克隆。手机本地试用历史与 GitHub 私库互相独立。
+
+## 0.2.6 更新与回退
+
+增加无需 gh 网页登录的接入方式。测试覆盖私库权限拒绝、凭据隔离、原有历史接入及手机模拟。未实测真实手机授权。旧版无法使用新凭据，回退后若没有 gh 登录，备份仅保存在本地。
+
+在 [GitHub 细粒度令牌页面](https://github.com/settings/personal-access-tokens/new) 选择有限期限、Only select repositories、仅数据私库，Repository permissions 下 Contents 选 Read and write。停止酒馆，完成上方安装后执行以下命令，替换仓库名。
+
+~~~bash
+bash connect-token.sh owner/private-repo
+~~~
+
+按提示粘贴，输入不可见。仅在个人可信 Termux 环境使用。令牌以明文保存在 ~/.st-time-capsule/.git/tc-access，权限 600，不在 Git 版本内。不要分享该目录或截图，清除剪贴板。过期后用同一命令更换。可在 GitHub 撤销，切回已登录的 gh 时重跑 node connect.mjs owner/private-repo。连接成功后使用原启动脚本，先核对历史再同步。克隆成功只验证读权限，首次推送仍可能因令牌权限或分支规则被拒绝。
+
+回退到 0.2.5 时先停酒馆，在插件源码目录运行以下命令。只替换插件，保留数据仓库。
+
+~~~bash
+rollback=$(mktemp -d) && git archive 0aee1106e83be68c738e2d5fa62cb41843c28534 | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
+~~~
 
 ## 手机离线试用
 
