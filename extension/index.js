@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.6</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.7</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -76,12 +76,13 @@ function choices(){
 }
 async function collect(rows){
  const id=identity(),items=[];
+ const omitted=choices().filter(x=>!rows.some(r=>r.key.replace(/^folder\/[^/]+\//,'')===x.key)).map(x=>pick(x,['key','name']));
  for(const r of rows){
   const x={...r};if(x.world){x.data=await ctx().loadWorldInfo(x.name);if(!x.data?.entries)throw Error('世界书不可用 '+x.name)}
   items.push(x);
  }
  if(id!==identity())throw Error('窗口已切换，请重试');
- items.push({key:'combo/current',name:'配置组合',data:{role:role()?.avatar,user:user_avatar,locked:ctx().chatMetadata?.persona===user_avatar,global:[...selected_world_info],resources:items.map(x=>pick(x,['key','name','scopes']))}});
+ items.push({key:'combo/current',name:'配置组合',data:{omitted,role:role()?.avatar,user:user_avatar,locked:ctx().chatMetadata?.persona===user_avatar,global:[...selected_world_info],resources:items.map(x=>pick(x,['key','name','scopes']))}});
  return items;
 }
 let pageToken=0,remoteConfigured=false;
@@ -132,6 +133,9 @@ async function backup(){
  for(const x of rows){const i=check(({preset:'预设',world:'世界书',user:'User',card:'角色卡'}[x.key.split('/')[0]]||'配置')+'  ·  '+x.name,!x.optional);selected.push([x,i]);if(x.card)i.onchange=()=>selected.forEach(([r,b])=>{if(r.optional)b.checked=i.checked})}
  if(!rows.some(r=>r.key==='scripts/global'))el('p','未识别酒馆助手脚本接口，未包含全局脚本。');
  if(!rows.some(r=>r.key==='self/check'))el('p','未检测到自检配置。');
+ const scope=el('p');
+ const updateScope=()=>{const missing=selected.filter(([,i])=>!i.checked).map(([r])=>r.name);scope.textContent=missing.length?'本次未选，无法随组合恢复 · '+missing.join('、'):'已选择全部列出项'};
+ for(const [,i] of selected)i.addEventListener('change',updateScope);updateScope();
  const folders=field('角色目录，多选用中文逗号分隔',role()?.name||'');if(!role())folders.style.setProperty('display','none','important');
  const note=field('写下这次为什么修改（可选）');
  const list=await api('list');if(id!==identity()||!folders.isConnected)return;
@@ -401,26 +405,30 @@ async function history(){
   const bar=el('div','',box,'bar');
   btn('收藏',async()=>{const label=prompt('收藏名，留空取消收藏',h.index.stars[id]||'');if(label!==null){await api('star',{id,label});await history()}},bar);
   btn('校验快照',async()=>{
-   const m=await api('index',{id});
+   const m=await api('index',{id,delta:true});
    const combo=m.items['combo/current']?(await api('get',{id,key:'combo/current'})).data:null;
-   const keys=combo?[...new Set(['combo/current',...combo.resources.map(x=>x.key)])]:Object.keys(m.items);
+   const keys=combo?[...new Set(['combo/current',...combo.resources.map(x=>x.key),...(m.changed||[])])]:Object.keys(m.items);
    let n=0;
    for(const key of keys){
     const item=m.items[key];if(!item)throw Error('缺失资源 '+key);
     status('正在校验 '+(n+1)+' / '+keys.length+' · '+item.name);
     await api('get',{id,key});if(item.ext)await api('binary',{id,key});n++;
    }
-   status((combo?'配置组合':'仓库资源')+'校验通过 · '+n+' 项 · 未改动当前配置');
+   status('已存资源校验通过 · '+n+' 项'+(combo?.omitted?.length?' · 组合未选 '+combo.omitted.length+' 项':'')+' · 未改动当前配置');
   },bar);
   btn('打开版本',async()=>{
    const other=compare.value||h.log[0][0],otherIndex=await api('index',{id:other});
-   const m=await api('index',{id});reset();el('h3',brief(msg));const sel=[];
+   const m=await api('index',{id,delta:true});reset();el('h3',brief(msg));const sel=[];
    const combo=m.items['combo/current']?(await api('get',{id,key:'combo/current'})).data:null;
    if(combo)el('p','组合 · '+(combo.role||'未选角色')+' / '+(combo.user||'无 User')+' · '+combo.resources.length+' 项。其余为仓库留存项。');
-   for(const [key,meta] of Object.entries(m.items)){
+   if(combo?.omitted?.length)el('p','未随组合保存 · '+combo.omitted.map(r=>r.name).join('、'));
+   const changed=new Set(m.changed||[]);
+   const filter=field('搜索资源名称或路径'),only=check('只看本次新增或修改（'+changed.size+'）',false);
+   const visible=[];filter.oninput=only.onchange=()=>{for(const [key,d] of visible)d.hidden=(only.checked&&!changed.has(key))||!(key+' '+m.items[key].name).toLowerCase().includes(filter.value.toLowerCase())};
+   for(const [key,meta] of Object.entries(m.items).sort(([a],[b])=>Number(changed.has(b))-Number(changed.has(a)))){
     const ref=combo?.resources?.find(x=>x.key===key);
     const k=kind(key);
-    const d=el('details');el('summary',meta.name+' · '+key,d);
+    const row=el('div'),d=el('details','',row);visible.push([key,row]);el('summary',(changed.has(key)?'本次 · ':'')+meta.name+' · '+key,d);
     const get=async()=> (await api('get',{id,key})).data;
     const actions=el('div','',d,'bar');
     btn('下载',async()=>download(meta.name+'.json',await get()),actions);
@@ -445,7 +453,7 @@ async function history(){
     if(otherIndex.items[key])btn('对比',async()=>{const a=await get(),b=(await api('get',{id:other,key})).data;el('h3',meta.name+' · 选定版本 → 对照版');diff(a,b);main.lastElementChild?.scrollIntoView()},actions);
     if(k==='saved-preset'&&key.split('/')[1]===ctx().mainApi)btn('恢复预设',async()=>restore([{key:'preset/'+ctx().mainApi,name:meta.name,data:await get(),id}]),actions);
     if(['preset','world','regex','model','self','theme','scripts','policy','card','library','user'].includes(k)){
-     const i=check('恢复 '+meta.name+(ref?'':'（留存）'),false);
+     const i=check('恢复 '+meta.name+(ref?'':'（留存）'),false,row);
      sel.push({i,get,key,name:meta.name,scopes:ref?.scopes||[],id});
      if(['world','regex','preset'].includes(k))btn('按条目',async()=>{
       const old=await get(),picker=el('select','',d);
@@ -576,8 +584,11 @@ async function settings(){
   show(await api('backup',{items:[{key:'style-pack/'+name,name,data}],note:'归档配套美化'}));
  },main);
  const info=await api('diagnostics');
+ if(info.pendingCards)el('p','等待归档的角色卡 · '+info.pendingCards+' 张');
+ if(info.failed?.length)el('p','读取失败，稍后重试 · '+info.failed.join('、'));
  const auto=check('自动归档新卡、角色变更与已保存配置',info.enabled);
  auto.onchange=async()=>{try{
+  if(!auto.checked&&!confirm('关闭时会先保存并尝试同步排队中的配置，继续吗？')){auto.checked=true;return}
   await api('auto',{enabled:auto.checked});localStorage.setItem(config,auto.checked?'yes':'no');
   if(auto.checked){await api('scan');dirty()}
  }catch(e){status(e.message)}};
@@ -672,7 +683,7 @@ window.fetch=async function(input,options){
  if(response.ok&&route==='/api/characters/import'){
   try{
    const data=await response.clone().json();
-   if(data.file_name){imports.add(data.file_name+'.png');clearTimeout(batchTimer);batchTimer=setTimeout(flushImports,2200)}
+   if(data.file_name){imports.add(data.file_name.replace(/\.png$/i,'')+'.png');clearTimeout(batchTimer);batchTimer=setTimeout(flushImports,2200)}
   }catch{status('等待服务端扫描新卡')}
  }
  return response;

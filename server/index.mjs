@@ -101,7 +101,9 @@ async function commit(m,msg){
  await git('add','--','capsule');
  const changed=!!await git('diff','--cached','--name-only','--','capsule');
  if(changed)await git('-c','user.name=ST Time Capsule','-c','user.email=capsule@localhost','commit','-m',msg,'--','capsule');
- return {changed,id:await git('rev-parse','HEAD'),...await publish()};
+ const id=await git('rev-parse','HEAD');
+ if(!changed&&repoSlug&&(await state('sync')).id===id)return {changed,id,synced:true};
+ return {changed,id,...await publish()};
 }
 const localName=x=>typeof x==='string'&&x.length<256&&!/[\/\\\0]/.test(x)&&!['.','..',''].includes(x);
 async function local(dir,name){
@@ -208,14 +210,18 @@ async function api(b,d){
   return {data:JSON.parse(stdout.toString().replace(/^\uFEFF/,''))};
  }
  if(b.op==='auto'){
+  if(!b.enabled){
+   const draft=await state('draft');
+   if(draft.body){await snapshot(draft.body,d);await fs.unlink(stateFile('draft'))}
+  }
   await save(stateFile('prefs'),json({enabled:!!b.enabled}));
-  if(!b.enabled)await fs.rm(stateFile('draft'),{force:true});
   return {enabled:!!b.enabled};
  }
  if(b.op==='draft'){
   if(!(await state('prefs')).enabled)return {queued:false};
   guard(json(b.body));
   const prev=await state('draft'),now=Date.now(),first=prev.first||now;
+  if(prev.body&&json(prev.body)===json(b.body))return {queued:true,due:prev.due};
   if(prev.body&&prev.body.context!==b.body.context)await snapshot(prev.body,d);
   const start=prev.body?.context===b.body.context?first:now;
   await save(stateFile('draft'),json({first:start,due:Math.min(now+900000,start+3600000),body:b.body}));
@@ -228,24 +234,32 @@ async function api(b,d){
   const syncState=await state('sync'),prefs=await state('prefs'),draft=await state('draft');
   const st=await fs.statfs(root);
   const count=syncState.id?await git('rev-list','--count',syncState.id+'..HEAD'):await git('rev-list','--count','HEAD','--',manifest);
-  return {count:Number(count),time:syncState.time,enabled:!!prefs.enabled,due:draft.due,free:st.bavail*st.bsize,error:lastError};
+  const stamps=JSON.parse((await read(path.join(root,'.git','capsule-stamps.json')))?.toString()||'{}');
+  return {failed:Object.keys(stamps).filter(k=>stamps[k].failed),pendingCards:Object.values(stamps).filter(x=>x.due).length,count:Number(count),time:syncState.time,enabled:!!prefs.enabled,due:draft.due,free:st.bavail*st.bsize,error:lastError};
  }
  if(b.op==='scan'){
   const cache=path.join(root,'.git','capsule-stamps.json');
   const prev=await read(cache),state=JSON.parse(prev?.toString()||'{}'),now=Date.now(),items=[];
-  const files=await fs.readdir(d.characters);
-  for(const old of Object.keys(state))if(!files.includes(old))delete state[old];
+  const files=await fs.readdir(d.characters),failed=[];
+  const present=new Set(files);
+  for(const old of Object.keys(state))if(!present.has(old))delete state[old];
   for(const name of files){
-   if(!name.endsWith('.png'))continue;
+   if(!/\.png$/i.test(name))continue;
    const st=await fs.lstat(path.join(d.characters,name));if(!st.isFile())continue;
    const stamp=st.size+'-'+st.mtimeMs,old=state[name];
    if(!old||old.stamp!==stamp)state[name]={stamp,first:old?.first||now,due:!prev?0:!old?now:Math.min(now+900000,(old.first||now)+3600000)};
    const r=state[name];
-   if(r.due&&r.due<=now){items.push({card:name,key:'library/'+name,name:name.slice(0,-4)});r.first=r.due=0}
+   if(r.due&&r.due<=now&&items.length<20){
+    try{
+     cardData(await local(d.characters,name));guard(json([name]));
+     items.push({card:name,key:'library/'+name,name:name.slice(0,-4)});r.first=r.due=0;delete r.failed;
+    }catch{failed.push(name);r.failed=true;r.due=now+900000}
+   }
    if(!r.due)r.first=0;
   }
   const result=items.length?await snapshot({items,note:'自动归档角色卡'},d):{changed:false};
-  await save(cache,json(state));return result;
+  await save(cache,json(state));
+  return {...result,failed,checked:items.length};
  }
  if(b.op==='backup'){
   const draft=await state('draft');
@@ -266,7 +280,15 @@ async function api(b,d){
  if(!valid(b.id))throw Error('版本无效');
  const m=JSON.parse(await git('cat-file','blob',b.id+':'+manifest));
  if(b.op==='star'){const now=await current();guard(json(b.label));now.stars[b.id]=String(b.label).slice(0,100);return commit(now,'收藏版本 '+b.id.slice(0,8))}
- if(b.op==='index')return m;
+ if(b.op==='index'){
+  if(b.delta){
+   const parent=await git('rev-list','--parents','-1',b.id).then(x=>x.split(' ')[1]);
+   let before={};
+   if(parent&&await git('ls-tree',parent,'--',manifest))before=JSON.parse(await git('cat-file','blob',parent+':'+manifest)).items;
+   m.changed=Object.keys(m.items).filter(k=>json(before[k])!==json(m.items[k]));
+  }
+  return m;
+ }
  if(!Object.hasOwn(m.items,b.key))throw Error('版本没有该资源');
  const meta=m.items[b.key];
  if(['materialize','binary'].includes(b.op)&&['png','img'].includes(meta.ext)){

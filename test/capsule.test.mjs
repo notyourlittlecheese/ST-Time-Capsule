@@ -171,3 +171,31 @@ test('本机令牌不进入版本库且可更换和移除',async()=>{
  await remember(dir,null);
  await assert.rejects(fs.stat(path.join(dir,'.git','tc-access')), {code:'ENOENT'});
 });
+
+test('扫描隔离损坏卡、重复跳过、历史标记变化、关停前保存队列',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-scan-'));
+ const cards=await fs.mkdtemp(path.join(os.tmpdir(),'tc-cards-'));
+ process.env.CAPSULE_DIR=dir;
+ const server=await import('../server/index.mjs?scan');
+ let post;await server.init({post:(_,fn)=>post=fn});
+ const call=(op,args={})=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories:{characters:cards}},body:{op,...args}},{json:resolve,status(){return this}}));
+ await call('initialize');await call('auto',{enabled:true});await call('scan');
+ const body=Buffer.from('chara\0'+Buffer.from('{"data":{"name":"Test"}}').toString('base64'));
+ const chunk=Buffer.alloc(body.length+12);chunk.writeUInt32BE(body.length);chunk.write('tEXt',4);body.copy(chunk,8);
+ const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk]);
+ await fs.writeFile(path.join(cards,'bad.png'),'broken');
+ await fs.writeFile(path.join(cards,'good.png'),png);
+ const result=await call('scan');
+ assert.deepEqual(result.failed,['bad.png']);assert.equal(result.checked,1);
+ assert.deepEqual((await call('index',{id:result.id,delta:true})).changed,['library/good.png']);
+ assert.equal((await call('scan')).changed,false);
+ assert.deepEqual((await call('diagnostics')).failed,['bad.png']);
+ const draft={body:{context:'one',items:[{key:'world/test',name:'test',data:{entries:{}}}]}};
+ await call('draft',draft);const due=(await call('diagnostics')).due;
+ assert.equal((await call('draft',draft)).due,due);
+ await call('auto',{enabled:false});
+ const history=await call('history');
+ assert.ok(history.index.items['world/test']);
+ assert.deepEqual((await call('index',{id:history.log[0][0],delta:true})).changed,['world/test']);
+ server.exit();
+});
