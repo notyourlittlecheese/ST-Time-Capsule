@@ -58,3 +58,48 @@ test('保留提示词分组但不保存对话数据，拆分只作提示',()=>{
  const a={entries:[{comment:'成员',content:'青竹与细雨'}]},b={entries:[{comment:'成员｜青竹'},{comment:'成员｜细雨'}]};
  assert.equal(splitHints(a,b)[0].targets.length,2);
 });
+
+import {helperSettings,patchEntry,mergeResources,summary,reconcileScripts,nestedSettings} from '../extension/plan.mjs';
+test('恢复单个条目保留其他改动并找回模块顺序',()=>{
+ const a={entries:{1:{uid:1,comment:'A',content:'old'}}},b={entries:{1:{uid:1,comment:'A',content:'new'},2:{uid:2,content:'mine'}}};
+ const r=patchEntry(b,a,'1');assert.equal(r.entries[2].content,'mine');assert.equal(r.entries[1].content,'old');assert.equal(b.entries[1].content,'new');
+ const preset={prompts:[{identifier:'x'}],prompt_order:[{character_id:1,order:[{identifier:'x',enabled:true}]}]};
+ assert.deepEqual(patchEntry({prompts:[],prompt_order:[{character_id:1,order:[]}]},preset,'x'),preset);
+ assert.match(summary(a,b),/新增1/);
+});
+test('按标识合并模块、保留作者新增和个人修改',()=>{
+ const a={prompts:[{identifier:'x',content:'old'}]},b={prompts:[{identifier:'x',content:'mine'}]},c={prompts:[...a.prompts,{identifier:'y'}]};
+ assert.deepEqual(mergeResources(a,b,c,assert.fail).prompts,[...b.prompts,{identifier:'y'}]);
+ const original={entries:{0:{uid:0,content:'old'}}},mine={entries:{2:{uid:2,content:'my'},3:{uid:3,content:'other'}}},updated={entries:{0:{uid:0,content:'new'}}};
+ assert.deepEqual(mergeResources(original,mine,updated,(_,old,local)=>local,{0:['2','3']}),mine);
+});
+test('助手 4.x 脚本树及连接凭证留在本机',()=>{
+ const tree={scripts:[{id:'x',content:'source',data:{session:'private'}}],enabled:{global:true}};
+ const saved=helperSettings({tavern_helper:{script:tree}});
+ assert.doesNotMatch(JSON.stringify(saved),/private/);
+ assert.deepEqual(reconcileScripts(tree.scripts,saved.scripts),tree.scripts);
+ const next=nestedSettings({channels:[{id:'a',apiKey:'keep'},{id:'b'}]},{channels:[{id:'b'},{id:'a',model:'new'}]});
+ assert.equal(next.channels[1].apiKey,'keep');assert.equal(next.channels[0].apiKey,undefined);
+});
+test('队列、旧提交、目录迁移和同名冲突',async()=>{
+ let post;await init({post:(_,fn)=>post=fn});
+ const call=body=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories:{characters:root}},body},{json:resolve,status(){return this}}));
+ const item={key:'folder/A/world/book',name:'book',data:{entries:{}}};
+ const a=await call({op:'backup',items:[item],binding:{card:'c',folders:['A']}});
+ assert.ok(a.id,a.error);
+ const r=await call({op:'rename',rename:{from:'A',to:'B'}});assert.ok(r.changed,r.error);
+ assert.deepEqual((await call({op:'get',id:a.id,key:item.key})).data,item.data);
+ assert.deepEqual((await call({op:'get',id:r.id,key:'folder/B/world/book'})).data,item.data);
+ assert.ok((await call({op:'rename',rename:{from:'B',to:'B'}})).error);
+ await call({op:'auto',enabled:true});const draft={op:'draft',body:{items:[{...item,key:'world/draft'}],context:'one'}};
+ assert.ok((await call(draft)).queued);assert.ok((await call({op:'diagnostics'})).due>Date.now());
+ await call({op:'backup',items:[{...item,key:'world/current'}]});
+ assert.ok((await call({op:'history'})).index.items['world/draft']);
+ assert.equal((await call({op:'diagnostics'})).due,undefined);
+});
+
+test('逐条接受作者新增开场白，保留已有开场白',()=>{
+ const a={data:{alternate_greetings:['start']}},c={data:{alternate_greetings:['start','second','third']}};
+ const result=mergeResources(a,a,c,(path,old,mine,theirs)=>path.endsWith('/2')?theirs:mine);
+ assert.deepEqual(result.data.alternate_greetings,['start','third']);
+});

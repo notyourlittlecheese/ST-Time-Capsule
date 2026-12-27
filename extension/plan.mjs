@@ -1,0 +1,107 @@
+import {clean,same,merge,pick} from './core.mjs';
+export const kind=k=>k.replace(/^folder\/[^/]+\//,'').split('/')[0];
+export const resource=k=>k.replace(/^folder\/[^/]+\//,'');
+export function helperSettings(e){
+ const h=e.tavern_helper?.script;
+ if(!Array.isArray(h?.scripts))return null;
+ const tree=xs=>xs.map(x=>({...pick(x,['type','id','name','content','enabled','info','button','icon','color']),...(Array.isArray(x.scripts)?{scripts:tree(x.scripts)}:{})}));
+ return clean({enabled:h.enabled,scripts:tree(h.scripts)});
+}
+export function reconcileScripts(live,saved){
+ const byId=new Map((live||[]).filter(x=>x.id).map(x=>[x.id,x]));
+ return saved.map(x=>{
+  const prev=byId.get(x.id);
+  return {...prev,...x,...(Array.isArray(x.scripts)?{scripts:reconcileScripts(prev?.scripts,x.scripts)}:{})};
+ });
+}
+export function nestedSettings(current,snapshot){
+ if(Array.isArray(snapshot))return snapshot.map((x,i)=>nestedSettings(x?.id?current?.find?.(y=>y?.id===x.id):current?.[i],x));
+ if(!snapshot||typeof snapshot!=='object')return snapshot;
+ const out={...current};
+ for(const [k,v] of Object.entries(snapshot)){
+  if(['__proto__','prototype','constructor'].includes(k))continue;
+  out[k]=nestedSettings(current?.[k],v);
+ }
+ return out;
+}
+export function entryMap(x){
+ const rows=x?.entries instanceof Function?x:x?.entries||x?.prompts||x?.questions;
+ if(!rows)return [];
+ return Object.entries(rows).map(([key,v])=>({key,id:String(v.identifier??v.uid??v.id??key),name:v.comment||v.name||v.scriptName||key,v}));
+}
+export function patchEntry(live,old,id){
+ const copy=structuredClone(live),target=entryMap(old).find(x=>x.id===id);
+ if(!target)throw Error('历史条目不存在');
+ const prior=entryMap(copy).find(x=>x.id===id);
+ if(copy.entries&&typeof copy.entries==='object'){
+  if(prior&&prior.name!==target.name)throw Error('编号已被其他条目使用，请先手动合并');
+  copy.entries[prior?.key??target.key]=target.v;
+ }else{
+  const rows=Array.isArray(copy)?copy:copy.prompts||copy.questions;
+  if(!rows)throw Error('无法定位条目');
+  if(prior)rows[Number(prior.key)]=target.v;
+  else{
+   rows.splice(Number(target.key),0,target.v);
+   if(copy.prompt_order&&old.prompt_order)for(const order of copy.prompt_order){
+    const source=old.prompt_order.find(r=>r.character_id===order.character_id)?.order||[];
+    const i=source.findIndex(x=>x.identifier===id);
+    if(i>=0&&!order.order.some(x=>x.identifier===id))order.order.splice(i,0,source[i]);
+   }
+  }
+ }
+ return copy;
+}
+export function summary(a,b){
+ const left=entryMap(a),right=entryMap(b),map=new Map(left.map(x=>[x.id,x]));
+ const totals={新增:0,删除:0,修改:0,开关:0,移动:0};
+ for(const r of right){
+  const l=map.get(r.id);if(!l){totals.新增++;continue}
+  if(l.key!==r.key)totals.移动++;
+  if(l.v.disable!==r.v.disable||l.v.disabled!==r.v.disabled||l.v.enabled!==r.v.enabled)totals.开关++;
+  if(!same(l.v,r.v))totals.修改++;
+  map.delete(r.id);
+ }
+ totals.删除=map.size;
+ const size=rows=>rows.reduce((n,x)=>n+String(x.v.content??x.v.text??x.v.replaceString??'').length,0);
+ const delta=size(right)-size(left);
+ return Object.entries(totals).filter(([,n])=>n).map(([k,n])=>k+n).join(' · ')+(delta?' 正文 '+(delta>0?'+':'')+delta+' 字符':'');
+}
+export function mergeResources(a,b,c,resolve,links={}){
+ const safe=structuredClone(c),base=structuredClone(a);
+ for(const [key,ids] of Object.entries(links)){
+  if(!ids.length||!base.entries?.[key])continue;
+  if(!same(base.entries[key],safe.entries?.[key])){
+   const chosen=resolve('拆分/'+key,base.entries[key],ids.map(id=>b.entries?.[id]),safe.entries?.[key]);
+   if(!Array.isArray(chosen)||chosen.length!==ids.length)throw Error('拆分结果需与目标条目数量一致');
+   b=structuredClone(b);
+   ids.forEach((id,i)=>{if(!b.entries?.[id]||!chosen[i])throw Error('请核对拆分目标');b.entries[id]={...chosen[i],uid:b.entries[id].uid}});
+  }
+  delete base.entries[key];delete safe.entries[key];
+ }
+ return indexedMerge(base,b,safe,resolve);
+}
+export function indexedMerge(a,b,c,resolve,p=''){
+ if(same(a,c)||same(b,c))return b;
+ if(same(a,b)&&!p.endsWith('/alternate_greetings')&&(!a||typeof a!=='object'||!c||typeof c!=='object'))return c;
+ if([a,b,c].every(Array.isArray)){
+  const key=['identifier','uid','id'].find(k=>[a,b,c].every(xs=>xs.every(x=>x?.[k]!=null)&&new Set(xs.map(x=>x[k])).size===xs.length));
+  if(key){
+   const maps=[a,b,c].map(xs=>new Map(xs.map(x=>[x[key],x])));
+   const order=[...new Set([...maps[1].keys(),...maps[2].keys(),...maps[0].keys()])];
+   return order.map(id=>indexedMerge(...maps.map(m=>m.get(id)),resolve,p+'/'+id)).filter(x=>x!==undefined);
+  }
+  if(p.endsWith('/alternate_greetings')){
+   const out=[];
+   for(let i=0;i<Math.max(a.length,b.length,c.length);i++){
+    const v=a[i]===undefined&&c[i]!==undefined&&!same(b[i],c[i])?resolve(p+'/'+i,a[i],b[i],c[i]):indexedMerge(a[i],b[i],c[i],resolve,p+'/'+i);
+    if(v!==undefined)out.push(v);
+   }
+   return out;
+  }
+ }
+ if([a,b,c].every(x=>x&&typeof x==='object'&&!Array.isArray(x))){
+  return Object.fromEntries([...new Set([...Object.keys(b),...Object.keys(c),...Object.keys(a)])].map(k=>[k,indexedMerge(a[k],b[k],c[k],resolve,p+'/'+k)]).filter(([,v])=>v!==undefined));
+ }
+ if(same(a,b))return c;
+ return resolve(p,a,b,c);
+}

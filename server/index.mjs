@@ -48,7 +48,11 @@ export async function command(dir,...args){
 }
 const git=(...args)=>command(root,...args);
 async function read(p){try{return await fs.readFile(p)}catch(e){if(e.code!=='ENOENT')throw e}}
-async function save(p,b){await fs.mkdir(path.dirname(p),{recursive:true});await fs.writeFile(p,b)}
+async function save(p,b){
+ await fs.mkdir(path.dirname(p),{recursive:true});
+ const tmp=p+'.tmp-'+process.pid;
+ await fs.writeFile(tmp,b,{mode:0o600});await fs.rename(tmp,p);
+}
 async function ready(){
  if(!await read(path.join(root,'.git','HEAD')))throw Error('请按安装说明初始化本地仓库');
  if(await git('branch','--show-current')!=='main')throw Error('需要 main 分支');
@@ -70,8 +74,26 @@ async function sync(){
  await run('git',['-C',root,'push','origin','HEAD:refs/heads/main'],{env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.https://github.com/.extraheader',GIT_CONFIG_VALUE_0:'Authorization: Basic '+auth},timeout:90000});
  return true;
 }
-async function publish(){try{return {synced:await sync()}}catch{return {synced:false,warning:'远端验证或推送失败，请检查网络、权限和分支差异'}}}
+const stateFile=name=>path.join(root,'.git','tc-'+name+'.json');
+const state=async name=>JSON.parse((await read(stateFile(name)))?.toString()||'{}');
+async function publish(){
+ try{
+  if(await sync()){
+   const id=await git('rev-parse','HEAD');
+   await save(stateFile('sync'),json({id,time:Date.now()}));
+   return {synced:true,url:'https://github.com/'+process.env.CAPSULE_REPO+'/commit/'+id};
+  }
+ }catch{}
+ return {synced:false,warning:'等待同步，请检查网络、私库权限和分支差异'};
+}
 async function commit(m,msg){
+ const catalog=['# 时光胶囊 · 资源索引',''];
+ for(const [k,v] of Object.entries(m.items)){
+  const safe=String(v.name).replace(/[\r\n<>\[\]]/g,' ');
+  const href='objects/'+hash(k);
+  catalog.push('- ['+safe+']('+href+'.json) · [阅读](readable/'+hash(k)+'/index.md)'+(v.ext?' · [附件]('+href+'.'+v.ext+')':''));
+ }
+ await save(path.join(root,'capsule','README.md'),catalog.join('\n')+'\n');
  await save(path.join(root,manifest),json(m));
  await git('add','--','capsule');
  const changed=!!await git('diff','--cached','--name-only','--','capsule');
@@ -86,6 +108,15 @@ async function local(dir,name){
 }
 export async function snapshot(body,dirs={}){
  const m=await current(),pending=[],names=[];
+
+ if(body.binding){
+  const {card,folders}=body.binding;
+  if(!localName(card)||!Array.isArray(folders)||!folders.length||!folders.every(localName))throw Error('目录名无效');
+  for(const folder of folders){
+   const prefix='folder/'+encodeURIComponent(folder)+'/card/';
+   if(Object.keys(m.items).some(k=>k.startsWith(prefix)&&k!==prefix+card))throw Error('目录已关联其他角色，请另存');
+  }
+ }
  guard(json(body.binding||{}));guard(String(body.note||''));
  for(const x of body.items||[]){
   if(typeof x.key!=='string'||!x.key.includes('/')||x.key.length>600||typeof x.name!=='string')throw Error('项目无效');
@@ -104,18 +135,79 @@ export async function snapshot(body,dirs={}){
   if(bin)await save(path.join(root,file(key,ext)),bin);
   const folder=path.join(root,'capsule','readable',hash(key));
   for(const name of await fs.readdir(folder).catch(()=>[]))if(/^[a-f0-9]{20}\.md$/.test(name))await fs.unlink(path.join(folder,name));
-  for(const row of reading(data))await save(path.join(folder,row.id+'.md'),row.text);
+  const rows=reading(data);
+  for(const row of rows)await save(path.join(folder,row.id+'.md'),row.text);
+  await save(path.join(folder,'index.md'),rows.length?rows.map(r=>'- ['+r.text.split('\n')[0].slice(2).replace(/[\[\]]/g,' ')+']('+r.id+'.md)').join('\n')+'\n':'    '+raw.replaceAll('\n','\n    ')+'\n');
  }
  if(body.binding)m.folders[hash(body.binding.card)]=body.binding.folders;
+ if(body.rename){
+  const {from,to}=body.rename;
+  if(!localName(from)||!localName(to))throw Error('目录名无效');
+  const prefix=n=>'folder/'+encodeURIComponent(n)+'/';
+  const keys=Object.keys(m.items);
+  if(keys.some(k=>k.startsWith(prefix(to)))||!keys.some(k=>k.startsWith(prefix(from))))throw Error('目录不存在或目标已存在');
+  for(const k of keys.filter(k=>k.startsWith(prefix(from)))){
+   const next=prefix(to)+k.slice(prefix(from).length),meta=m.items[k];
+   for(const ext of ['json',meta.ext].filter(Boolean))await fs.rename(path.join(root,file(k,ext)),path.join(root,file(next,ext)));
+   const folder=key=>path.join(root,'capsule','readable',hash(key));
+   try{await fs.rename(folder(k),folder(next))}catch(e){if(e.code!=='ENOENT')throw e}
+   m.items[next]={...meta,path:file(next)};delete m.items[k];
+  }
+  for(const h of Object.keys(m.folders))m.folders[h]=m.folders[h].map(n=>n===from?to:n);
+  if(m.items['combo/current']){
+   const combo=JSON.parse(await read(path.join(root,file('combo/current'))));
+   for(const entry of combo.resources||[])if(entry.key.startsWith(prefix(from)))entry.key=prefix(to)+entry.key.slice(prefix(from).length);
+   await save(path.join(root,file('combo/current')),json(combo));m.items['combo/current'].digest=hash(json(combo));
+  }
+ }
  const note=String(body.note||'').slice(0,180);guard(note);
  return commit(m,(note||'备份')+' · '+names.length+' 项 '+names.join('、').slice(0,240));
 }
+let liveDirs,timer;
+async function tick(){
+ if(!liveDirs)return;
+ const prefs=await state('prefs');
+ if(!prefs.enabled)return;
+ const draft=await state('draft');
+ if(draft.due&&draft.due<=Date.now()){
+  await snapshot(draft.body,liveDirs);await fs.unlink(stateFile('draft'));
+ }
+ await api({op:'scan'},liveDirs);
+ const syncState=await state('sync');
+ if(process.env.CAPSULE_REPO&&syncState.id!==await git('rev-parse','HEAD'))await publish();
+}
+export function exit(){clearInterval(timer);timer=null;liveDirs=null}
 async function api(b,d){
  await ready();
+ if(b.op==='auto'){
+  await save(stateFile('prefs'),json({enabled:!!b.enabled}));
+  if(!b.enabled)await fs.rm(stateFile('draft'),{force:true});
+  return {enabled:!!b.enabled};
+ }
+ if(b.op==='draft'){
+  if(!(await state('prefs')).enabled)return {queued:false};
+  guard(json(b.body));
+  const prev=await state('draft'),now=Date.now(),first=prev.first||now;
+  if(prev.body&&prev.body.context!==b.body.context)await snapshot(prev.body,d);
+  const start=prev.body?.context===b.body.context?first:now;
+  await save(stateFile('draft'),json({first:start,due:Math.min(now+900000,start+3600000),body:b.body}));
+  return {queued:true};
+ }
+ if(b.op==='rename'){
+  guard(json(b.rename));return snapshot({rename:b.rename,note:'重命名角色目录'},d);
+ }
+ if(b.op==='diagnostics'){
+  const syncState=await state('sync'),prefs=await state('prefs'),draft=await state('draft');
+  const st=await fs.statfs(root);
+  const count=syncState.id?await git('rev-list','--count',syncState.id+'..HEAD'):await git('rev-list','--count','HEAD','--',manifest);
+  return {count:Number(count),time:syncState.time,enabled:!!prefs.enabled,due:draft.due,free:st.bavail*st.bsize,error:lastError};
+ }
  if(b.op==='scan'){
   const cache=path.join(root,'.git','capsule-stamps.json');
   const prev=await read(cache),state=JSON.parse(prev?.toString()||'{}'),now=Date.now(),items=[];
-  for(const name of await fs.readdir(d.characters)){
+  const files=await fs.readdir(d.characters);
+  for(const old of Object.keys(state))if(!files.includes(old))delete state[old];
+  for(const name of files){
    if(!name.endsWith('.png'))continue;
    const st=await fs.lstat(path.join(d.characters,name));if(!st.isFile())continue;
    const stamp=st.size+'-'+st.mtimeMs,old=state[name];
@@ -127,9 +219,17 @@ async function api(b,d){
   const result=items.length?await snapshot({items,note:'自动归档角色卡'},d):{changed:false};
   await save(cache,json(state));return result;
  }
- if(b.op==='backup')return snapshot(b,d);
+ if(b.op==='backup'){
+  const draft=await state('draft');
+  if(draft.body){await snapshot(draft.body,d);await fs.unlink(stateFile('draft'))}
+  return snapshot({items:b.items,binding:b.binding,note:b.note},d);
+ }
  if(b.op==='sync')return publish();
- if(b.op==='list')return {cards:(await fs.readdir(d.characters)).filter(s=>s.endsWith('.png')),index:await current()};
+ if(b.op==='list'){
+  const cards=(await fs.readdir(d.characters)).filter(s=>s.endsWith('.png'));
+  let bytes=0;for(const n of cards)bytes+=(await fs.lstat(path.join(d.characters,n))).size;
+  return {cards,bytes,index:await current()};
+ }
  if(b.op==='history'){
   const log=await git('log','--format=%H%x09%aI%x09%s','--',manifest);
   return {log:log.split('\n').filter(Boolean).map(s=>s.split('\t')),index:await current()};
@@ -141,20 +241,45 @@ async function api(b,d){
  if(b.op==='index')return m;
  if(!Object.hasOwn(m.items,b.key))throw Error('版本没有该资源');
  const meta=m.items[b.key];
- if(b.op==='binary'&&['png','img'].includes(meta.ext)){
+ if(['materialize','binary'].includes(b.op)&&['png','img'].includes(meta.ext)){
   const {stdout}=await run('git',['-C',root,'cat-file','blob',b.id+':'+file(b.key,meta.ext)],{encoding:'buffer',maxBuffer:64000000});
   if(hash(stdout)!==meta.binary)throw Error('附件校验失败');
+  if(b.op==='materialize'){
+   const dir=meta.ext==='png'?d.characters:d.avatars;
+   if(meta.ext==='png')cardData(stdout);
+   const ext=meta.ext==='png'?'png':String(b.key.split('/').pop()).split('.').pop().toLowerCase();
+   if(!['png','jpg','jpeg','webp','gif'].includes(ext))throw Error('不支持附件格式');
+   if(b.variant&&meta.ext==='img'){
+    const name='TC-'+meta.binary.slice(0,12)+'-'+meta.digest.slice(0,12)+'.'+ext;
+    try{await fs.writeFile(path.join(dir,name),stdout,{flag:'wx',mode:0o600})}catch(e){if(e.code!=='EEXIST'||hash(await local(dir,name))!==meta.binary)throw e}
+    return {name};
+   }
+   for(const name of await fs.readdir(dir)){
+    if(!localName(name)||!name.toLowerCase().endsWith('.'+ext))continue;
+    const stat=await fs.lstat(path.join(dir,name));
+    if(stat.isFile()&&stat.size===stdout.length&&hash(await local(dir,name))===meta.binary)return {name,reused:true};
+   }
+   const name='TC-'+meta.binary.slice(0,16)+'.'+ext;
+   await fs.writeFile(path.join(dir,name),stdout,{flag:'wx',mode:0o600});return {name,reused:false};
+  }
   return {base64:stdout.toString('base64')};
  }
  const raw=await git('cat-file','blob',b.id+':'+file(b.key));
  if(hash(raw+'\n')!==meta.digest)throw Error('校验失败');
  return {data:JSON.parse(raw)};
 }
-let queue=Promise.resolve();
+let queue=Promise.resolve(),lastError='';
+function start(d){
+ liveDirs=d;
+ if(timer)return;
+ timer=setInterval(()=>{queue=queue.then(tick).then(()=>{lastError=''}).catch(()=>{lastError='后台归档未完成，请检查文件和磁盘空间'})},60000);
+ timer.unref?.();
+}
 export async function init(router){
  router.post('/action',(req,res)=>{
   const handle=process.env.CAPSULE_USER||'default-user';
   if(req.user?.profile?.handle!==handle)return res.status(403).json({error:'未授权的酒馆用户'});
+  start(req.user.directories);
   queue=queue.then(()=>api(req.body,req.user.directories)).then(v=>res.json(v)).catch(e=>res.status(400).json({error:e.code||e.message.includes('git ')?'文件或 Git 操作失败，请检查仓库和文件权限':e.message.slice(0,120)}));
  });
 }

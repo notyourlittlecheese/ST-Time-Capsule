@@ -1,6 +1,9 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
-import {selected_world_info,world_info,updateWorldInfoSettings} from '../../../world-info.js';
-import {user_avatar} from '../../../personas.js';
+import {getThemeObject} from '../../../power-user.js';
+import {saveSettings} from '../../../../script.js';
+import {kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
+import {selected_world_info,world_info,updateWorldInfoSettings,getWorldInfoSettings} from '../../../world-info.js';
+import {user_avatar,setUserAvatar,getUserAvatars} from '../../../personas.js';
 import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} from './core.mjs';
 const ctx=()=>SillyTavern.getContext(),sc='sillytavern_self_check';
 const config='tc-auto-v1';
@@ -9,7 +12,7 @@ async function api(op,fields={}){
  if(!response.headers.get('content-type')?.includes('json'))throw Error('请检查服务端插件安装、登录和上传大小限制');
  const x=await response.json();if(!response.ok)throw Error(x.error||'请求失败');return x;
 }
-const panel=document.createElement('dialog');panel.id='tc-panel';
+const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
 panel.innerHTML='<header><strong>时光胶囊</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
@@ -20,7 +23,7 @@ function btn(t,fn,parent=foot,cls=''){const b=el('button',t,parent,cls);b.onclic
 function field(h,v='',p=main){const i=el('input','',p);i.placeholder=h;i.value=v;return i}
 function check(t,on=true,p=main){const l=el('label',t,p),i=document.createElement('input');i.type='checkbox';i.checked=on;l.prepend(i);return i}
 function reset(){main.replaceChildren();foot.replaceChildren();main.scrollTop=0}
-const show=r=>status((r.changed===false?'无新变化 · ':'')+(r.synced?'已同步到私有仓库':'仅保存在本地 · 未同步')+(r.id?' · '+r.id.slice(0,8):'')+(r.warning?' · '+r.warning:''));
+const show=r=>{status((r.changed===false?'无新变化 · ':'')+(r.synced?'已同步到私有仓库':'仅保存在本地 · 未同步')+(r.id?' · '+r.id.slice(0,8):'')+(r.warning?' · '+r.warning:''));if(r.url){const a=el('a',' 查看提交',$('output'));a.href=r.url;a.target='_blank';a.rel='noopener noreferrer'}};
 const identity=()=>JSON.stringify([ctx().characters[ctx().characterId]?.avatar,ctx().chatId,user_avatar]);
 const role=()=>ctx().characters[ctx().characterId];
 const preset=()=>{const c=ctx(),p=c.getPresetManager();return {key:'preset/'+c.mainApi,name:p.getSelectedPresetName(),data:safePreset(c.mainApi==='openai'?getChatCompletionPreset():p.getPresetSettings(p.getSelectedPresetName()))}};
@@ -28,12 +31,14 @@ function choices(){
  const c=ctx(),e=c.extensionSettings,u=c.powerUserSettings,ch=role(),items=[];
  const add=(key,name,data,extra={})=>items.push({key,name,data,...extra});
  if(c.getPresetManager())items.push(preset());
- add('model/main','正文模型与参数',clean({api:c.mainApi,model:c.mainApi==='openai'?c.getChatCompletionModel():c.textCompletionSettings?.model,...pick(c.chatCompletionSettings,['temperature','top_p','top_k','chat_completion_source','openai_max_tokens'])}));
+ add('model/main','正文模型与参数',clean({api:c.mainApi,model:c.mainApi==='openai'?c.getChatCompletionModel():c.textCompletionSettings?.model,...pick(c.chatCompletionSettings,['temp_openai','top_p_openai','top_k_openai','chat_completion_source','openai_max_tokens',...Object.keys(c.chatCompletionSettings||{}).filter(k=>k.endsWith('_model')&&typeof c.chatCompletionSettings[k]==='string'&&k.startsWith(c.chatCompletionSettings.chat_completion_source+'_'))])}));
  if(e[sc])add('self/check','自检 · 预设、资料与模型',selfCheck(e[sc]));
  if(e.regex)add('regex/global','全局正则',clean(e.regex));
- add('theme/current','主题与 CSS',pick(u,['theme','custom_css','font_scale','blur_strength','main_text_color','italics_text_color','quote_text_color','blur_tint_color','chat_tint_color']));
- const scripts=e.TavernHelper?.scripts??e.tavern_helper?.scripts;
- if(Array.isArray(scripts))add('scripts/global','酒馆助手脚本',clean(scripts.map(s=>pick(s,['name','id','content','enabled','type']))));
+ add('theme/current','主题与 CSS',getThemeObject(u.theme||'当前主题'));
+ const scripts=helperSettings(e);
+ if(scripts)add('scripts/global','酒馆助手脚本',scripts);
+ const {world_info:ignored,...policy}=getWorldInfoSettings();
+ add('policy/world','世界书触发参数',policy);
  const books=new Map();
  function book(name,scope){if(name)books.set(name,[...(books.get(name)||[]),scope])}
  selected_world_info.forEach(n=>book(n,'global'));
@@ -44,7 +49,7 @@ function choices(){
   world_info.charLore?.find(x=>x.name===ch.avatar.replace(/\.png$/i,''))?.extraBooks?.forEach(n=>book(n,'role'));
  }
  if(user_avatar){
-  add('user/'+user_avatar,c.name1,{name:c.name1,...pick(u,['persona_description','persona_description_position','persona_description_depth','persona_description_role','persona_description_lorebook'])},{avatar:user_avatar,optional:true});
+  add('user/'+user_avatar,c.name1,{name:c.name1,descriptor:pick(u.persona_descriptions?.[user_avatar],['title','position','depth','role','description','lorebook']),...pick(u,['persona_description','persona_description_position','persona_description_depth','persona_description_role','persona_description_lorebook'])},{avatar:user_avatar,optional:true});
   book(u.persona_description_lorebook,'user');
  }
  for(const [name,scopes] of books)add('world/'+name,name,null,{world:true,scopes,optional:!scopes.some(s=>['global','window'].includes(s))});
@@ -57,7 +62,7 @@ async function collect(rows){
   items.push(x);
  }
  if(id!==identity())throw Error('窗口已切换，请重试');
- items.push({key:'combo/current',name:'配置组合',data:{role:role()?.avatar,user:user_avatar,global:[...selected_world_info],resources:items.map(x=>pick(x,['key','name','scopes']))}});
+ items.push({key:'combo/current',name:'配置组合',data:{role:role()?.avatar,user:user_avatar,locked:ctx().chatMetadata?.persona===user_avatar,global:[...selected_world_info],resources:items.map(x=>pick(x,['key','name','scopes']))}});
  return items;
 }
 async function backup(){
@@ -72,18 +77,41 @@ async function backup(){
  const card=role()?.avatar;
  const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
  if(card)folders.value=list.index.folders[await hash(card)]?.join('，')||folders.value;
+ const directories=[...new Set(Object.keys(list.index.items).filter(k=>k.startsWith('folder/')).map(k=>decodeURIComponent(k.split('/')[1])))];
+ if(card){
+  const box=el('details');el('summary','已有目录与重命名',box);
+  for(const dir of directories){
+   const selected=check(dir,folders.value.split('，').includes(dir),box);
+   selected.onchange=()=>{const set=new Set(folders.value.split(/[,，]/).filter(Boolean));if(selected.checked)set.add(dir);else set.delete(dir);folders.value=[...set].join('，')};
+   btn('重命名整个目录',async()=>{const to=prompt('所有内容一起迁移。仅另存请直接修改上面的输入框。',dir)?.trim();if(!to||to===dir)return;show(await api('rename',{rename:{from:dir,to}}));await backup()},box);
+  }
+ }
  const prepare=async()=>{
   if(id!==identity())throw Error('请重新打开备份页');
   const fresh=choices(),keys=selected.filter(([,i])=>i.checked).map(([r])=>r.key);
   const wanted=fresh.filter(r=>keys.includes(r.key));if(!keys.length||wanted.length!==keys.length)throw Error('检查选择或重新打开备份页');
   const dirs=[...new Set(folders.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean))];
-  const scoped=wanted.some(x=>x.card);if(scoped&&!dirs.length)throw Error('请填写角色目录');
+  const scoped=!!card&&wanted.some(x=>x.optional);if(scoped&&!dirs.length)throw Error('请填写角色目录');
   const rows=scoped?wanted.flatMap(x=>x.optional?dirs.map(d=>({...x,key:'folder/'+encodeURIComponent(d)+'/'+x.key})):x):wanted;
-  return {items:await collect(rows),note:note.value,binding:scoped?{card,folders:dirs}:undefined};
+  const items=await collect(rows);
+  if(id!==identity())throw Error('窗口已变化，请重新备份');
+  return {items,note:note.value,binding:scoped?{card,folders:dirs}:undefined};
  };
- btn('查看选择',async()=>{const b=await prepare();status(b.items.map(x=>x.name).join(' · '))});
+ btn('查看差异',async()=>{
+  const b=await prepare(),h=await api('history');el('h3','本次选择');
+  for(const item of b.items){
+   const old=h.index.items[item.key];
+   if(!old){el('p','新增 · '+item.name);continue}
+   if(!item.data){el('p',item.name+' · 归档时检查附件');continue}
+   const prev=(await api('get',{id:h.log[0][0],key:item.key})).data;
+   if(same(prev,item.data)){el('p','无变化 · '+item.name);continue}
+   el('h3',item.name);diff(prev,item.data);
+  }
+ });
  btn('一键备份',async()=>{status('正在保存…');show(await api('backup',await prepare()))},foot,'go');
- status('已连接本地服务 · '+list.cards.length+' 张卡');
+ const info=await api('diagnostics');
+ status((info.error||'本地服务已连接')+' · '+info.count+' 个待同步 · 可用 '+(info.free/1073741824).toFixed(1)+' GB'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():'')+(info.due?' · 计划 '+new Date(info.due).toLocaleTimeString():''));
+
 }
 function download(name,data){
  const a=document.createElement('a');a.href=URL.createObjectURL(data instanceof Blob?data:new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
@@ -91,70 +119,244 @@ function download(name,data){
 function preview(data){
  const c=data.data||data;
  for(const [i,t] of [c.first_mes,...(c.alternate_greetings||[])].entries()){
-  if(!t)continue;el('h3','开场白 '+(i+1));const p=el('pre',t,main,'clip'),bar=el('div','',main,'bar');
+  if(!t)continue;el('h3','开场白 '+(i+1));const p=el('pre',t,main,'clip'),bar=el('div','',main,'bar');p.style.webkitLineClamp=localStorage.getItem('tc-lines')||'4';
   btn('展开 / 折叠',()=>p.classList.toggle('clip'),bar);
-  btn('全屏',()=>{p.classList.remove('clip');p.style.cssText='background:white;padding:20px;overflow:auto';return p.requestFullscreen()},bar);
+  btn('全屏',()=>{
+   const view=el('section','',panel,'tc-reader'),controls=el('div','',view,'bar'),text=el('pre',t,view);
+   const all=[c.first_mes,...(c.alternate_greetings||[])];let index=i;
+   const prefs=JSON.parse(localStorage.getItem('tc-reader')||'[17,1.8]');
+   function layout(){text.style.fontSize=prefs[0]+'px';text.style.lineHeight=prefs[1];localStorage.setItem('tc-reader',JSON.stringify(prefs))}
+   function move(n){index=(index+n+all.length)%all.length;text.textContent=all[index];text.scrollTop=0}
+   btn('上一条',()=>move(-1),controls);btn('下一条',()=>move(1),controls);
+   btn('字号',()=>{prefs[0]=prefs[0]>=23?15:prefs[0]+2;layout()},controls);
+   btn('行距',()=>{prefs[1]=prefs[1]>=2.1?1.4:prefs[1]+0.2;layout()},controls);
+   btn('关闭',()=>view.remove(),controls);layout();
+  },bar);
   btn('渲染',()=>{const f=el('iframe');f.setAttribute('sandbox','');f.srcdoc='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'+t.replace(/<meta\b[^>]*>/gi,'')},bar);
  }
 }
 function diff(a,b){
- const d=changes(a,b);el('h3',d.length+' 处差异');
+ const d=changes(a,b);el('h3',d.length+' 处差异 '+summary(a,b));
  for(const x of d){const box=el('details');el('summary',x.path,box);el('pre',JSON.stringify(x.old,null,2)??'无',box,'old');el('pre',JSON.stringify(x.value,null,2)??'无',box,'new')}
 }
-async function restore(rows){
- const c=ctx(),pm=c.getPresetManager(),id=identity();
- if(!rows.length||!confirm('将先同步保护快照，再恢复所选预设或全局世界书。请确认编辑已保存。'))return;
- const before=await collect(choices().filter(x=>x.key.startsWith('preset/')||x.scopes?.includes('global')));
- const protection=await api('backup',{items:before,note:'恢复前保护'});
- if(!protection.synced||id!==identity())throw Error('保护未同步或窗口已变，未执行恢复');
- let active=[...selected_world_info];
- for(const {key,name,data} of rows){
-  if(id!==identity())throw Error('窗口已变化，请核查已恢复项');
-  if(key==='preset/'+c.mainApi){
-   if(same(preset().data,data))continue;
-   const match=pm.getAllPresets().find(n=>same(safePreset(pm.getCompletionPresetByName(n)||{}),data));
-   if(match)await pm.selectPreset(pm.findPreset(match));
-   else await pm.savePreset(name+' · '+Date.now(),data);
-   if(c.mainApi==='openai')await getPresetApplicationPromise();
-   if(!same(preset().data,data))throw Error('预设回读有差异，请核查保护快照');
-  }else if(key.startsWith('world/')){
-   let found;
-   for(const n of c.getWorldInfoNames())if(same(await c.loadWorldInfo(n),data)){found=n;break}
-   if(!found){found=name+' · '+Date.now();await c.saveWorldInfo(found,data,true);await c.updateWorldInfoList()}
-   if(!same(await c.loadWorldInfo(found),data))throw Error('世界书回读不一致');
-   active=active.map(n=>n===name?found:n);if(!active.includes(found))active.push(found);
+
+async function applyRows(rows,combo,full){
+ const c=ctx(),pm=c.getPresetManager(),e=c.extensionSettings,u=c.powerUserSettings;
+ const worlds=new Map(),byKind=k=>rows.filter(x=>kind(x.key)===k);
+ for(const {key,name,data} of byKind('preset')){
+  if(resource(key)!=='preset/'+c.mainApi)throw Error('请先切换对应 API');
+  if(same(preset().data,data))continue;
+  const match=pm.getAllPresets().find(n=>same(safePreset(pm.getCompletionPresetByName(n)||{}),data));
+  if(match)await pm.selectPreset(pm.findPreset(match));
+  else await pm.savePreset(name+' · '+Date.now(),data);
+  if(c.mainApi==='openai')await getPresetApplicationPromise();
+  if(!same(preset().data,data))throw Error('预设回读有差异');
+ }
+ for(const {name,data} of byKind('world')){
+  let found;
+  const names=c.getWorldInfoNames();
+  for(const n of new Set([name,...names]))if(names.includes(n)&&same(await c.loadWorldInfo(n),data)){found=n;break}
+  if(!found){
+   found=name+' · '+Date.now();
+   await c.saveWorldInfo(found,data,true);await c.updateWorldInfoList();
+  }
+  const res=await fetch('/api/worldinfo/get',{method:'POST',headers:c.getRequestHeaders(),body:JSON.stringify({name:found})});
+  if(!res.ok||!same(await res.json(),data))throw Error('世界书落盘核验失败 '+name);
+  worlds.set(name,found);
+ }
+ const selected=byKind('world').filter(x=>x.scopes?.includes('global'));
+ const active=full?[...combo.global]:[...selected_world_info];
+ for(const x of selected)if(!active.includes(x.name))active.push(x.name);
+ if(selected.length||full||byKind('policy').length){
+  const global=[...new Set(active.map(n=>worlds.get(n)||n))];
+  world_info.globalSelect=global;updateWorldInfoSettings({...byKind('policy')[0]?.data},global);
+ }
+ for(const row of rows){
+  const d=row.data;
+  switch(kind(row.key)){
+   case 'model':{
+    if(d.api!==c.mainApi)throw Error('模型渠道不匹配');
+    if(d.api==='openai'){
+     const target=c.chatCompletionSettings;
+     if(d.chat_completion_source!==target.chat_completion_source)throw Error('请先在本机选择匹配的模型渠道');
+     Object.assign(target,pick(d,['temp_openai','top_p_openai','top_k_openai','openai_max_tokens',d.chat_completion_source+'_model']));
+     if(d.model&&c.getChatCompletionModel()!==d.model)throw Error('请在本机匹配模型 '+d.model);
+    }else if(d.model!==c.textCompletionSettings?.model)throw Error('请先手动匹配文本模型');
+    break;
+   }
+   case 'self':{
+    if(!e[sc])throw Error('自检扩展未加载');
+    const old=e[sc].dualApi||{},next=d.dualApi||{};
+    if(next.provider&&old.provider!==next.provider)throw Error('自检渠道不同，请先手动匹配');
+    if(next.fallbacks?.some((x,i)=>x.id?!(old.fallbacks||[]).some(y=>y.id===x.id):old.fallbacks?.[i]?.provider!==x.provider))throw Error('自检候选渠道缺失');
+    Object.assign(e[sc],nestedSettings(e[sc],d));break;
+   }
+   case 'regex':e.regex=structuredClone(d);break;
+   case 'scripts':{
+    const script=e.tavern_helper?.script;if(!script||!Array.isArray(d.scripts))throw Error('缺少匹配的酒馆助手');
+    script.scripts=reconcileScripts(script.scripts,d.scripts);script.enabled=structuredClone(d.enabled);break;
+   }
+   case 'theme':Object.assign(u,pick(d,Object.keys(getThemeObject('')).filter(k=>k!=='name')));u.theme=d.name;break;
   }
  }
- updateWorldInfoSettings({},[...new Set(active)]);c.saveSettingsDebounced();status('已执行恢复 · 保护版本 '+protection.id.slice(0,8));
+ const card=rows.find(r=>['card','library'].includes(kind(r.key)));
+ if(card){
+  const {name}=await api('materialize',{id:card.id,key:card.key});
+  if(role()?.avatar!==name){
+   await c.getCharacters();const i=ctx().characters.findIndex(x=>x.avatar===name);
+   if(i<0)throw Error('角色未加载');await ctx().selectCharacterById(i);
+   if(role()?.avatar!==name)throw Error('未成功切换角色');
+  }
+ }
+ const user=byKind('user')[0];
+ if(user){
+  const {name}=await api('materialize',{id:user.id,key:user.key});
+  const v=user.data,descriptor={...v.descriptor,description:v.persona_description,position:v.persona_description_position,depth:v.persona_description_depth,role:v.persona_description_role,lorebook:worlds.get(v.persona_description_lorebook)||v.persona_description_lorebook};
+  let target=name;
+  if(u.personas[name]&&(u.personas[name]!==v.name||!same(pick(u.persona_descriptions[name],Object.keys(descriptor)),descriptor))){
+   target=(await api('materialize',{id:user.id,key:user.key,variant:true})).name;
+  }
+  if(u.personas[target]&&(u.personas[target]!==v.name||!same(pick(u.persona_descriptions[target],Object.keys(descriptor)),descriptor)))throw Error('目标人设已修改，未覆盖');
+  if(!u.personas[target]){u.personas[target]=v.name;u.persona_descriptions[target]={...descriptor,connections:[]}}
+  await getUserAvatars(false);
+  await setUserAvatar(target);if(user_avatar!==target)throw Error('人设切换失败');
+  if(combo?.locked||ctx().chatMetadata.persona){ctx().chatMetadata.persona=target;await ctx().saveMetadata()}
+ }
+ for(const w of byKind('world')){
+  const name=worlds.get(w.name);
+  if(w.scopes?.includes('window')){ctx().chatMetadata.world_info=name;await ctx().saveMetadata()}
+  if(w.scopes?.includes('role')&&role()){
+   const avatar=role().avatar.replace(/\.png$/i,'');
+   const lore=world_info.charLore??=[];
+   let line=lore.find(x=>x.name===avatar);
+   if(!line){line={name:avatar,extraBooks:[]};lore.push(line)}
+   line.extraBooks=(line.extraBooks||[]).map(n=>n===w.name?name:n);
+   if(role().data?.extensions?.world!==name&&!line.extraBooks.includes(name))line.extraBooks.push(name);
+  }
+ }
+ let confirmed=false;
+ const event=ctx().eventTypes.SETTINGS_UPDATED,ack=()=>{confirmed=true};
+ if(event)ctx().eventSource.on(event,ack);
+ try{await saveSettings()}finally{if(event)ctx().eventSource.removeListener(event,ack)}
+ if(event&&!confirmed)throw Error('酒馆未确认设置保存，请核对');
+
 }
+async function restore(rows,combo={},full=false){
+ if(!rows.length)throw Error('请先选择恢复项目');
+ const ids=new Set();
+ for(const row of rows){
+  const k=kind(row.key);
+  if(k!=='world'&&ids.has(k))throw Error('同类配置请只选一个版本');
+  ids.add(k);
+ }
+ if(full&&combo.global?.some(name=>!rows.some(x=>kind(x.key)==='world'&&x.name===name)))throw Error('部分全局书未备份，请使用单项恢复');
+ const risk=rows.some(r=>['scripts','regex','card','library','preset','theme'].includes(kind(r.key)));
+ const text=rows.map(r=>r.name).join('、');
+ if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('user'))&&!ids.has('user'))throw Error('请同时选择关联 User，以免错绑');
+ if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('role'))&&!ids.has('card')&&combo?.role!==role()?.avatar)throw Error('请切换到原角色或联选角色卡');
+ if(rows.some(r=>kind(r.key)==='preset'&&resource(r.key)!=='preset/'+ctx().mainApi))throw Error('请先切换到原 API');
+ if(!confirm('恢复 '+text+'？\n先保护当前配置，找不到相同版本时会新建。'+(risk?'\n包含脚本、正则或样式，请先确认来源可信。':'')+'\n请先保存编辑器草稿，操作中不要切换聊天。'))return;
+ const original=identity();
+ restoring=true;clearTimeout(staging);
+ try{
+  const before=await collect(choices()),protection=await api('backup',{items:before,note:'恢复前保护'});
+  if(!protection.synced&&!confirm('仅有本地保护版本 '+protection.id.slice(0,8)+'，仍离线继续？'))return;
+  if(original!==identity())throw Error('窗口已改变，未执行恢复');
+  localStorage.setItem('tc-last-protection',protection.id);
+  try{
+   await applyRows(rows,combo,full);
+   const after=await api('backup',{items:await collect(choices()),note:'恢复 '+text});
+   show(after);status($('output').textContent+' · 刷新页面加载扩展与美化。历史页可撤销。');
+  }catch(err){
+   let result='请从历史中手动恢复';
+   if(original===identity()){
+    try{
+     const old=before.filter(x=>kind(x.key)!=='combo'&&(ids.has(kind(x.key))||kind(x.key)==='card'&&ids.has('library'))).map(x=>({...x,id:protection.id}));
+     await applyRows(old,before.at(-1).data,full);result='已尝试恢复操作前版本，请核对';
+    }catch{}
+   }
+   throw Error(err.message+' · '+result+' '+protection.id.slice(0,8));
+  }
+ }finally{restoring=false}
+}
+async function historical(id,combo){
+ const rows=[],seen=new Set();
+ for(const r of combo.resources||[]){
+  const idKey=resource(r.key);if(seen.has(idKey))continue;seen.add(idKey);
+  const data=(await api('get',{id,key:r.key})).data;
+  rows.push({...r,id,data});
+ }
+ return rows;
+}
+
 async function history(){
  reset();const h=await api('history');status(h.log.length+' 个历史提交');
  const q=field('搜索日期、提交说明或收藏名');
+ const date=field('目标时间');date.type='datetime-local';
+ const compare=el('select');el('option','与最新归档对比',compare).value='';
+ const boxes=[];
+ for(const [id,when,msg] of h.log)el('option',new Date(when).toLocaleString()+' · '+msg,compare).value=id;
+ btn('定位日期',()=>{
+  const i=h.log.findIndex(([,when])=>Date.parse(when)<=Date.parse(date.value));
+  if(i<0)throw Error('未找到更早的快照');const d=boxes[i];d.hidden=false;d.open=true;d.scrollIntoView();status('已定位 '+h.log[i][1]);
+ });
+ const undo=localStorage.getItem('tc-last-protection');
+ if(undo)btn('撤销恢复',async()=>{const combo=(await api('get',{id:undo,key:'combo/current'})).data;await restore(await historical(undo,combo),combo,true)});
  for(const [id,date,msg] of h.log){
   const box=el('details'),title=el('summary',new Date(date).toLocaleString()+' · '+(h.index.stars[id]?'★ '+h.index.stars[id]+' · ':'')+msg,box);
+  boxes.push(box);
   q.addEventListener('input',()=>box.hidden=!(title.textContent+date).includes(q.value));
   const bar=el('div','',box,'bar');
   btn('收藏',async()=>{const label=prompt('收藏名，留空取消收藏',h.index.stars[id]||'');if(label!==null){await api('star',{id,label});await history()}},bar);
   btn('打开版本',async()=>{
+   const other=compare.value||h.log[0][0],otherIndex=await api('index',{id:other});
    const m=await api('index',{id});reset();el('h3',msg);const sel=[];
    const combo=m.items['combo/current']?(await api('get',{id,key:'combo/current'})).data:null;
+   if(combo)el('p','组合 · '+(combo.role||'未选角色')+' / '+(combo.user||'无 User')+' · '+combo.resources.length+' 项。其余为仓库留存项。');
    for(const [key,meta] of Object.entries(m.items)){
+    const ref=combo?.resources?.find(x=>x.key===key);
+    const k=kind(key);
     const d=el('details');el('summary',meta.name+' · '+key,d);
     const get=async()=> (await api('get',{id,key})).data;
     const actions=el('div','',d,'bar');
     btn('下载',async()=>download(meta.name+'.json',await get()),actions);
+    if(key.startsWith('style-pack/'))btn('应用组合',async()=>{
+     const pack=await get(),rows=[];
+     for(const r of pack.resources){
+      if(r.kind==='script'){
+       const tree=helperSettings(ctx().extensionSettings);if(!tree)throw Error('未检测到酒馆助手');
+       const i=tree.scripts.findIndex(x=>x.id===r.data.id);
+       if(i<0)tree.scripts.push(r.data);else tree.scripts[i]=r.data;
+       rows.push({key:'scripts/global',name:r.name,data:tree});
+      }else rows.push({key:r.kind+'/pack',name:r.name,data:r.data});
+     }
+     await restore(rows);
+    },actions);
     if(key.startsWith('style-pack/'))btn('取出配套文件',async()=>{
      const pack=await get();
      for(const r of pack.resources)btn('下载 '+r.kind,()=>download(r.name,r.data),d);
     },actions);
     if(meta.ext)btn('原附件',async()=>download(meta.name+'.'+meta.ext,new Blob([Uint8Array.from(atob((await api('binary',{id,key})).base64),c=>c.charCodeAt(0))])),actions);
     btn('查看',async()=>{const data=await get();preview(data);el('pre',JSON.stringify(data,null,2),d)},actions);
-    if(h.index.items[key])btn('对比最新',async()=>diff(await get(),(await api('get',{id:h.log[0][0],key})).data),actions);
-    if(key==='preset/'+ctx().mainApi||key.startsWith('world/')&&combo?.resources.some(x=>x.key===key&&x.scopes?.includes('global'))){
-     const i=check('恢复 '+meta.name,false);sel.push({i,get,key,name:meta.name});
+    if(otherIndex.items[key])btn('对比',async()=>{const a=await get(),b=(await api('get',{id:other,key})).data;el('h3',meta.name+' · 选定版本 → 对照版');diff(a,b);main.lastElementChild?.scrollIntoView()},actions);
+    if(k==='saved-preset'&&key.split('/')[1]===ctx().mainApi)btn('恢复预设',async()=>restore([{key:'preset/'+ctx().mainApi,name:meta.name,data:await get(),id}]),actions);
+    if(['preset','world','regex','model','self','theme','scripts','policy','card','library','user'].includes(k)){
+     const i=check('恢复 '+meta.name+(ref?'':'（留存）'),false);
+     sel.push({i,get,key,name:meta.name,scopes:ref?.scopes||[],id});
+     if(['world','regex','preset'].includes(k))btn('按条目',async()=>{
+      const old=await get(),picker=el('select','',d);
+      for(const row of entryMap(old))el('option',row.name,picker).value=row.id;
+      btn('仅取回此条',async()=>{
+       const live=k==='world'?await ctx().loadWorldInfo(meta.name):k==='regex'?ctx().extensionSettings.regex:preset().data;
+       if(!live)throw Error('当前找不到对应资源');
+       await restore([{id,key,name:meta.name,scopes:ref?.scopes||[],data:patchEntry(live,old,picker.value)}],combo);
+      },d);
+     },actions);
     }
    }
-   btn('返回',history);btn('恢复所选',async()=>restore(await Promise.all(sel.filter(x=>x.i.checked).map(async x=>({...x,data:await x.get()})))),foot,'go');
+   btn('返回',history);
+   if(combo)btn('恢复组合',async()=>restore(await historical(id,combo),combo,true));
+   btn('恢复所选',async()=>restore(await Promise.all(sel.filter(x=>x.i.checked).map(async x=>({...x,data:await x.get()}))),combo),foot,'go');
   },bar);
  }
 }
@@ -165,43 +367,87 @@ async function readInput(f){
  const png=await new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>resolve(r.result.split(',')[1]);r.readAsDataURL(f)});
  return {png,data:(await api('png',{png})).card};
 }
-function author(){
- reset();el('h3','作者原版与个人修改');el('p','导入只保存到历史，不会替换酒馆中的卡。三方比较按字段进行，数组冲突整段选择。');
- const inputs=['A · 作者旧版','B · 个人当前版','C · 作者新版'].map(t=>{el('p',t);const f=field('');f.type='file';f.accept='.json,.png';return f});
- btn('归档 A',async()=>{const f=inputs[0].files[0],v=await readInput(f);show(await api('backup',{items:[{key:'author/'+f.name,name:f.name,...v}],note:'导入作者原版'}));preview(v.data)});
+async function author(){
+ reset();el('h3','作者原版与个人修改');
+ const h=await api('history'),saved=el('select');el('option','选择已归档的原版，或下方上传 A',saved).value='';
+ for(const [key,m] of Object.entries(h.index.items))if(key.startsWith('author/'))el('option',m.name,saved).value=key;
+ const label=field('系列名，用于记住原版和关联');
+ saved.onchange=()=>label.value=h.index.items[saved.value]?.name||'';
+ const inputs=['A · 作者旧版，可批量归档','B · 个人当前版','C · 作者新版'].map((t,i)=>{el('p',t);const f=field('');f.type='file';f.multiple=i===0;f.accept='.json,.png';return f});
+ btn('归档 A',async()=>{
+  const files=[...inputs[0].files];if(!files.length)throw Error('请先选原版');
+  const items=[];
+  for(const f of files){const name=files.length===1&&label.value.trim()||f.name;items.push({key:'author/'+name,name,...await readInput(f)})}
+  if(items.some(x=>h.index.items[x.key])&&!confirm('已有同名原版，保存为更新版本？'))return;
+  show(await api('backup',{items,note:'导入作者原版'}));preview(items[0].data);
+ });
  btn('比较与合并',async()=>{
-  const [a,b,c]=await Promise.all(inputs.map(i=>i.files[0]?readInput(i.files[0]):null));if(!b||!c)throw Error('请提供个人版和作者新版');
-  reset();btn('返回',author);preview(c.data);diff(b.data,c.data);
-  if(!a){status('缺少共同原版 · 仅展示差异');return}
-  const hints=splitHints(a.data,b.data);
-  if(hints.length){
-   const warning=el('section','');
-   main.prepend(warning);
-   el('h3','可能有拆分条目 · 请先核对',warning);
-   for(const h of hints)el('p',h.title+' → '+h.targets.join('、'),warning);
-   el('p','按正文中出现的名称推测，不能直接按编号覆盖。建议先在个人版手动调整。',warning);
-   status('检测到疑似拆分，暂停自动合并。可继续看差异。');return;
+  let [a,b,c]=await Promise.all(inputs.map(i=>i.files[0]?readInput(i.files[0]):null));if(!b||!c)throw Error('请提供个人版和作者新版');
+  const read=async key=>(await api('get',{id:h.log[0][0],key})).data;
+  if(!a&&saved.value)a={data:await read(saved.value)};
+  const name=label.value.trim()||inputs[0].files[0]?.name||inputs[1].files[0].name;
+  const mk='mapping/'+name,prior=h.index.items[mk]?await read(mk):{};
+  reset();btn('返回',author);el('h3',name);
+  if(!a){status('缺少共同原版 · 仅展示差异');preview(c.data);diff(b.data,c.data);return}
+  const types=[a,b,c].map(v=>v.data.data?.name?'card':v.data.entries&&!Array.isArray(v.data)?'world':v.data.prompts?'preset':'other');
+  if(new Set(types).size!==1){
+   if(types.includes('world')&&types.every(t=>['card','world'].includes(t))){
+    for(const v of [a,b,c])if(v.data.data?.character_book){
+     const entries=ctx().convertCharacterBook(structuredClone(v.data.data.character_book))?.entries;
+     if(!entries)throw Error('请先导出独立世界书');v.data={entries};delete v.png;
+    }
+   }else throw Error('资源类型不同，请重新选择');
   }
-  if([a,b,c].some(v=>v.data.data?.character_book)&&![a,b,c].every(v=>v.data.data?.character_book)){
-   status('角色卡和外置世界书格式不同，仅比较，不合并。');return;
+  const hints=splitHints(a.data,b.data),links={...prior.links},keep=new Set(prior.keep||[]);
+  const left=Object.entries(a.data.entries||{}),right=Object.entries(b.data.entries||{});
+  if(left.length){
+   el('p','拆分或合并时为作者条目填写个人条目编号，多个用逗号分隔。留空按原编号比较。');
+   const keymap=el('details');el('summary','查看个人条目编号',keymap);el('pre',right.map(([k,v])=>k+'  '+v.comment).join('\n'),keymap);
+   for(const [k,v] of left){
+    const hint=hints.find(x=>x.title===v.comment);
+    const suggested=right.filter(([,r])=>hint?.targets.includes(r.comment)).map(([id])=>id);
+    const box=el('details');box.open=!!hint;el('summary',k+' · '+v.comment+(hint?' · 疑似拆分':''),box);
+    const f=field('目标编号',links[k]?.join(',')||'',box);
+    if(suggested.length)btn('采用建议 '+suggested.join(','),()=>{f.value=suggested.join(',');f.oninput()},box);
+    f.oninput=()=>links[k]=[...new Set(f.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean))];
+   }
   }
-  const conflicts=new Map();
-  merge(a.data,b.data,c.data,(path,old,mine,theirs)=>{
-   el('h3',path);const select=el('select');
-   ['保留我的','采用作者','手动编辑 JSON'].forEach(t=>el('option',t,select));
-   const edit=el('textarea');edit.value=JSON.stringify(mine??null,null,2);edit.rows=6;
-   const d=el('details');el('summary','共同原版和作者新版',d);el('pre',JSON.stringify([old,theirs],null,2),d);
-   conflicts.set(path,{select,edit});return mine;
-  });
-  status(conflicts.size+' 处冲突 · 仅导出 JSON，请核查脚本后导入');
-  btn('导出合并稿',()=>{
-   const result=merge(a.data,b.data,c.data,(p,_,mine,theirs)=>{const {select,edit}=conflicts.get(p);return select.selectedIndex===2?JSON.parse(edit.value):select.selectedIndex?theirs:mine});
-   download('合并稿.json',result);
-  });
+  const bar=el('div','',main,'bar');
+  btn('查看作者改动',()=>diff(a.data,c.data),bar);btn('阅读开场白',()=>preview(c.data),bar);
+  const review=()=>{
+   for(const list of Object.values(links))if(list.some(k=>!Object.hasOwn(b.data.entries||{},k)))throw Error('请核对目标编号');
+   reset();btn('返回',author);
+   const conflicts=new Map();
+   mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
+    el('h3',p);const select=el('select');
+    const opts=p.startsWith('拆分/')?['保留个人条目','按下方 JSON 数组手动合并']:['保留我的','采用作者','手动编辑 JSON'];
+    opts.forEach(t=>el('option',t,select));
+    const edit=el('textarea');edit.value=JSON.stringify(mine??null,null,2);edit.rows=5;
+    const d=el('details');el('summary','查看共同原版和作者新版',d);el('pre',JSON.stringify([old,theirs],null,2),d);
+    const persist=check('后续优先保留我的修改',keep.has(p));
+    conflicts.set(p,{select,edit,persist});return mine;
+   },links);
+   const result=()=>mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
+    const {select,edit,persist}=conflicts.get(p);if(persist.checked)keep.add(p);else keep.delete(p);
+    return select.selectedIndex===0?mine:select.selectedIndex===2||p.startsWith('拆分/')?JSON.parse(edit.value):theirs;
+   },links);
+   status(conflicts.size+' 处需要核对 · 合并后请检查脚本和开场白');
+   btn('预览结果',()=>diff(b.data,result()));
+   btn('确认归档',async()=>{
+    const data=result();
+    if(!confirm('保存个人旧版、合并稿及关联，并将作者新版设为下次基准？不会改动酒馆。'))return;
+    const r=await api('backup',{note:'合并作者更新 '+name,items:[
+     {key:'previous/'+name,name,...b},{key:'merged/'+name,name,data},
+     {key:'author/'+name,name,...c},{key:mk,name,data:{links,keep:[...keep]}}
+    ]});show(r);download(name+'-合并稿.json',data);
+   },foot,'go');
+  };
+  btn('核对冲突',review);
  });
 }
 async function settings(){
  reset();const list=await api('list');
+ el('h3','开场白折叠行数');const lines=el('select');for(const n of [3,4,5])el('option',String(n),lines);lines.value=localStorage.getItem('tc-lines')||'4';lines.onchange=()=>localStorage.setItem('tc-lines',lines.value);
  el('h3','配套美化归档');
  el('p','同时选择主题和脚本 JSON，可附加一份正则。只保存文件，不执行脚本。');
  const packName=field('组合名称'),files=field('');files.type='file';files.accept='.json';files.multiple=true;
@@ -210,14 +456,18 @@ async function settings(){
   const data=bundle(await Promise.all([...files.files].map(async f=>({name:f.name,data:JSON.parse((await f.text()).replace(/^\uFEFF/,''))}))));
   show(await api('backup',{items:[{key:'style-pack/'+name,name,data}],note:'归档配套美化'}));
  },main);
- const auto=check('自动归档新卡与修改 · 前端运行时',localStorage.getItem(config)==='yes');
- auto.onchange=()=>{localStorage.setItem(config,auto.checked?'yes':'no');if(auto.checked)scan().catch(e=>status(e.message))};
- el('p','自动归档只包含角色 PNG 和内嵌内容。首次启用后，已有卡可在下方勾选归档。');
- el('h3','批量归档 · '+list.cards.length+' 张');
+ const info=await api('diagnostics');
+ const auto=check('自动归档新卡、角色变更与已保存配置',info.enabled);
+ auto.onchange=async()=>{try{
+  await api('auto',{enabled:auto.checked});localStorage.setItem(config,auto.checked?'yes':'no');
+  if(auto.checked){await api('scan');dirty()}
+ }catch(e){status(e.message)}};
+ el('p','首次扫描只建立基准。服务端每分钟检查角色卡，已保存的配置由前端送入本地队列。停改 15 分钟归档，持续编辑约 60 分钟归档。');
+ el('h3','批量归档 · '+list.cards.length+' 张 · 约 '+((list.bytes||0)/1048576).toFixed(1)+' MB');
  const all=check('全选',false);
  const cards=list.cards.map(name=>[name,check(name,false)]);all.onchange=()=>cards.forEach(([,i])=>i.checked=all.checked);
  btn('同步重试',async()=>show(await api('sync')));
- btn('归档所选',async()=>{const items=cards.filter(([,i])=>i.checked).map(([card])=>cardItem(card));if(!items.length)throw Error('请选择角色卡');show(await api('backup',{items,note:'批量归档'}))});
+ btn('归档所选',async()=>{const items=cards.filter(([,i])=>i.checked).map(([card])=>cardItem(card));if(!items.length)throw Error('请选择角色卡');for(let i=0;i<items.length;i+=20){status('归档 '+(i+1)+' / '+items.length);show(await api('backup',{items:items.slice(i,i+20),note:'批量归档'}))}});
 }
 const cardItem=card=>({card,key:'library/'+card,name:card.replace(/\.png$/i,'')});
 const pages={备份:backup,历史:history,合并:author,设置:settings};
@@ -227,25 +477,72 @@ for(const [t,fn] of Object.entries(pages)){
 const launch=btn('时光胶囊',()=>{panel.showModal();$('nav button').click()},document.querySelector('#extensionsMenu')||document.body);
 launch.id='tc-launch';
 if(launch.parentElement===document.body)launch.style.cssText='position:fixed;right:12px;bottom:64px;z-index:1001';
-let scanning=false;
-async function scan(){
- if(scanning||localStorage.getItem(config)!=='yes')return;
- scanning=true;
- try{
-  const r=await api('scan');if(r.changed)show(r);
- }finally{scanning=false}
+let staging,restoring=false;
+async function stage(){
+ if(restoring||localStorage.getItem(config)!=='yes')return;
+ const context=JSON.stringify([role()?.avatar,user_avatar]);
+ const items=await collect(choices().filter(x=>!x.optional||x.avatar||x.world));
+ await api('draft',{body:{items,context,note:'自动保存配置'}});
 }
-setInterval(()=>scan().catch(e=>status(e.message)),60000);
-scan().catch(e=>status(e.message));
-let first=0,timer;
 function dirty(){
- if(localStorage.getItem(config)!=='yes')return;
- first||=Date.now();clearTimeout(timer);
- timer=setTimeout(async()=>{
-  first=0;if(localStorage.getItem(config)!=='yes')return;
-  try{const items=await collect(choices().filter(x=>!x.optional));show(await api('backup',{items,note:'自动保存配置'}))}catch(e){status(e.message)}
- },Math.min(900000,Math.max(0,first+3600000-Date.now())));
+ if(restoring||localStorage.getItem(config)!=='yes')return;
+ clearTimeout(staging);staging=setTimeout(()=>stage().catch(e=>status(e.message)),2500);
 }
-for(const name of ['WORLDINFO_UPDATED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTER','WORLDINFO_SETTINGS_UPDATED','PERSONA_CHANGED']){
+for(const name of ['WORLDINFO_UPDATED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTER','WORLDINFO_SETTINGS_UPDATED','PERSONA_CHANGED','SETTINGS_UPDATED','CHARACTER_EDITED']){
  const event=ctx().eventTypes[name];if(event)ctx().eventSource.on(event,dirty);
 }
+api('diagnostics').then(x=>{localStorage.setItem(config,x.enabled?'yes':'no');if(x.enabled)api('scan').catch(e=>status(e.message))}).catch(e=>status(e.message));
+
+
+// Intercept only the same-origin mutation routes used by ST 1.19.1.
+const nativeFetch=window.fetch.bind(window);
+let imports=new Set(),batchTimer;
+async function flushImports(){
+ const batch=[...imports];imports.clear();
+ if(!batch.length||localStorage.getItem(config)!=='yes')return;
+ try{show(await api('backup',{items:batch.map(cardItem),note:'导入角色卡'}))}
+ catch(e){status('导入后归档失败 · '+e.message);window.toastr?.warning('时光胶囊未完成归档，请手动检查')}
+}
+window.fetch=async function(input,options){
+ if(restoring||localStorage.getItem(config)!=='yes'||typeof input!=='string'||options?.method?.toUpperCase()!=='POST')return nativeFetch(input,options);
+ const url=new URL(input,location.href),route=url.pathname;
+ if(url.origin!==location.origin||!['/api/characters/import','/api/characters/delete','/api/worldinfo/delete','/api/presets/delete','/api/presets/save'].includes(route))return nativeFetch(input,options);
+ const body=options.body;
+ let item;
+ try{
+  if(route==='/api/characters/import'){
+   const name=body.get('preserved_name');if(name)item=cardItem(name);
+  }else{
+   const value=JSON.parse(body);
+   if(route==='/api/characters/delete')item=cardItem(value.avatar_url);
+   if(route==='/api/worldinfo/delete'){
+    const book=await ctx().loadWorldInfo(value.name);
+    if(!book?.entries)throw Error('无法读取旧世界书');
+    item={key:'world/'+value.name,name:value.name,data:book};
+   }
+   if(route.startsWith('/api/presets/')&&['openai','textgenerationwebui','kobold','novel'].includes(value.apiId)){
+    const pm=ctx().getPresetManager(value.apiId);
+    if(pm?.getAllPresets().includes(value.name)){
+     const old=pm.getCompletionPresetByName(value.name);
+     if(old&&!same(old,value.preset))item={key:'saved-preset/'+value.apiId+'/'+value.name,name:value.name,data:safePreset(old)};
+    }
+   }
+  }
+  if(item){
+   const result=await api('backup',{items:[item],note:'覆盖或删除前保护'});
+   if(!result.id)throw Error('本地保护未完成');
+   if(!result.synced)status('操作前版本已保存在本地 · 待同步');
+  }
+ }catch(e){
+  window.toastr?.error('时光胶囊保护失败，已中止本次操作。'+e.message);
+  throw e;
+ }
+ const response=await nativeFetch(input,options);
+ if(response.ok&&route==='/api/characters/import'){
+  try{
+   const data=await response.clone().json();
+   if(data.file_name){imports.add(data.file_name+'.png');clearTimeout(batchTimer);batchTimer=setTimeout(flushImports,2200)}
+  }catch{status('等待服务端扫描新卡')}
+ }
+ return response;
+};
