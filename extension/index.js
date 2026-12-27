@@ -8,12 +8,23 @@ import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} fr
 const ctx=()=>SillyTavern.getContext(),sc='sillytavern_self_check';
 const config='tc-auto-v1';
 async function api(op,fields={}){
- const response=await fetch('/api/plugins/time-capsule/action',{method:'POST',headers:ctx().getRequestHeaders(),body:JSON.stringify({op,...fields})});
- if(!response.headers.get('content-type')?.includes('json'))throw Error('请检查服务端插件安装、登录和上传大小限制');
- const x=await response.json();if(!response.ok)throw Error(x.error||'请求失败');return x;
+ const controller=new AbortController();
+ const timer=['storage','diagnostics','list','history'].includes(op)?setTimeout(()=>controller.abort(),12000):null;
+ try{
+  const response=await fetch('/api/plugins/time-capsule/action',{method:'POST',headers:ctx().getRequestHeaders(),body:JSON.stringify({op,...fields}),signal:controller.signal});
+  const json=response.headers.get('content-type')?.includes('json');
+  const x=json?await response.json():null;
+  if(!response.ok||!json){
+   const reason=response.status===404?'找不到服务端插件，请检查安装目录和 enableServerPlugins':response.status===403?'请刷新登录状态并检查酒馆用户权限':x?.error||'服务端未返回 JSON，请检查插件和登录状态';
+   throw Error(op+' · HTTP '+response.status+' · '+reason);
+  }
+  if(op==='storage'&&typeof x?.ready!=='boolean')throw Error('服务端版本不匹配，请更新前后端并重启酒馆');
+  return x;
+ }catch(e){if(controller.signal.aborted)throw Error(op+' · 等待服务端超时，请稍后重试');throw e}
+ finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.3</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -65,22 +76,45 @@ async function collect(rows){
  items.push({key:'combo/current',name:'配置组合',data:{role:role()?.avatar,user:user_avatar,locked:ctx().chatMetadata?.persona===user_avatar,global:[...selected_world_info],resources:items.map(x=>pick(x,['key','name','scopes']))}});
  return items;
 }
+let pageToken=0;
+function problem(page,e){
+ reset();el('h3','暂时无法打开'+(Object.keys(pages).find(k=>pages[k]===page)||'页面'));
+ el('p',e.message||String(e));el('p','如果刚更新过插件，请确认已重启酒馆服务，并刷新浏览器。');
+ btn('重新连接',()=>navigate(page),main,'go');
+ if(page===backup){
+  el('h3','当前配置 · 只读');
+  try{for(const row of choices())el('p',row.name)}catch(err){el('p','读取配置失败 · '+err.message)}
+ }
+ status('未连接 · 未执行写入');
+}
+async function navigate(page){
+ const token=++pageToken;
+ reset();el('p','正在读取配置…');status('正在连接本地服务…');
+ try{await page()}catch(e){if(token===pageToken)problem(page,e)}
+}
 async function storage(page){
- const s=await api('storage');
+ const token=pageToken;
+ let s;
+ try{s=await api('storage')}catch(e){
+  if(!e.message.includes('请按安装说明初始化本地仓库')&&!e.message.includes('版本不匹配'))throw e;
+  throw Error('当前运行的是旧版服务端。请停止酒馆进程，重新安装前后端后再启动。');
+ }
+ if(token!==pageToken)return false;
+ status(s.configured?'已连接 · 已设置远端':'已连接 · 本地模式');
  if(s.ready)return true;
  reset();el('h3','设置本地仓库');
  el('p',s.folder);
  if(s.canInit){
   el('p','在手机上新建独立 Git 仓库。已有酒馆配置不会被修改，也不会上传到 GitHub。');
   btn('初始化本地仓库',async()=>{
-   status('正在创建本地版本库…');await api('initialize');await page();
+   status('正在创建本地版本库…');await api('initialize');await navigate(page);
   },main,'go');
   status('等待初始化 · 只需操作一次');
  }else{
   el('p',s.configured?'已配置远端，请先把私库克隆到上面的目录。':'目录中已有其他文件，请检查目录。不会覆盖现有文件。');
   status('未找到可用的 Git 仓库');
  }
- btn('重新检查',page);return false;
+ btn('重新检查',()=>navigate(page));return false;
 }
 async function backup(){
  if(!await storage(backup))return;
@@ -94,7 +128,7 @@ async function backup(){
  const list=await api('list');if(id!==identity()||!folders.isConnected)return;
  const card=role()?.avatar;
  const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
- if(card)folders.value=list.index.folders[await hash(card)]?.join('，')||folders.value;
+ if(card&&globalThis.crypto?.subtle)folders.value=list.index.folders[await hash(card)]?.join('，')||folders.value;
  const directories=[...new Set(Object.keys(list.index.items).filter(k=>k.startsWith('folder/')).map(k=>decodeURIComponent(k.split('/')[1])))];
  if(card){
   const box=el('details');el('summary','已有目录与重命名',box);
@@ -309,7 +343,7 @@ async function historical(id,combo){
 
 async function history(){
  if(!await storage(history))return;
- reset();const h=await api('history');status(h.log.length+' 个历史提交');
+ const token=pageToken,h=await api('history');if(token!==pageToken)return;reset();status(h.log.length+' 个历史提交');if(!h.log.length)el('p','还没有本地快照。请先到备份页创建第一份。');
  const q=field('搜索日期、提交说明或收藏名');
  const date=field('目标时间');date.type='datetime-local';
  const compare=el('select');el('option','与最新归档对比',compare).value='';
@@ -389,7 +423,7 @@ async function readInput(f){
 async function author(){
  if(!await storage(author))return;
  reset();el('h3','作者原版与个人修改');
- const h=await api('history'),saved=el('select');el('option','选择已归档的原版，或下方上传 A',saved).value='';
+ const token=pageToken,h=await api('history');if(token!==pageToken)return;const saved=el('select');el('option','选择已归档的原版，或下方上传 A',saved).value='';
  for(const [key,m] of Object.entries(h.index.items))if(key.startsWith('author/'))el('option',m.name,saved).value=key;
  const label=field('系列名，用于记住原版和关联');
  saved.onchange=()=>label.value=h.index.items[saved.value]?.name||'';
@@ -467,7 +501,7 @@ async function author(){
 }
 async function settings(){
  if(!await storage(settings))return;
- reset();const list=await api('list');
+ const token=pageToken,list=await api('list');if(token!==pageToken)return;reset();
  el('h3','开场白折叠行数');const lines=el('select');for(const n of [3,4,5])el('option',String(n),lines);lines.value=localStorage.getItem('tc-lines')||'4';lines.onchange=()=>localStorage.setItem('tc-lines',lines.value);
  el('h3','配套美化归档');
  el('p','同时选择主题和脚本 JSON，可附加一份正则。只保存文件，不执行脚本。');
@@ -493,7 +527,7 @@ async function settings(){
 const cardItem=card=>({card,key:'library/'+card,name:card.replace(/\.png$/i,'')});
 const pages={备份:backup,历史:history,合并:author,设置:settings};
 for(const [t,fn] of Object.entries(pages)){
- const b=btn(t,async()=>{for(const x of $('nav').children)x.classList.toggle('active',x===b);await fn()},$('nav'));
+ const b=btn(t,async()=>{for(const x of $('nav').children)x.classList.toggle('active',x===b);await navigate(fn)},$('nav'));
 }
 const launch=el('div','',document.querySelector('#extensionsMenu')||document.body,'list-group-item flex-container flexGap5 interactable');
 launch.setAttribute('role','button');launch.tabIndex=0;launch.title='打开时光胶囊';
