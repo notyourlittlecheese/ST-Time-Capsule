@@ -105,3 +105,36 @@ export function indexedMerge(a,b,c,resolve,p=''){
  if(same(a,b))return c;
  return resolve(p,a,b,c);
 }
+
+export function undoScope(rows,full){
+ const types=new Set(rows.map(r=>kind(r.key)==='library'?'card':kind(r.key)));
+ const globals=full||rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('global'));
+ const worldScopes=[...new Set(rows.filter(r=>kind(r.key)==='world').flatMap(r=>r.scopes||[]))];
+ return {types:[...types],globals,worldScopes,full};
+}
+export function undoRows(rows,scope){
+ if(scope.full)return rows;
+ return rows.flatMap(r=>{
+  const k=kind(r.key);
+  if(!scope.types.includes(k))return [];
+  if(k!=='world')return [r];
+  const scopes=(r.scopes||[]).filter(s=>scope.worldScopes.includes(s));
+  return scopes.length?[{...r,scopes}]:[];
+ });
+}
+export function checkRestore(rows,combo,full,api){
+ const kinds=new Set(),books=new Set();
+ for(const r of rows){
+  const k=kind(r.key)==='library'?'card':kind(r.key);
+  if(k==='world'){
+   if(books.has(r.name))throw Error('同名世界书请只选一个版本');
+   books.add(r.name);
+  }else if(kinds.has(k))throw Error('同类配置请只选一个版本');
+  kinds.add(k);
+  if(k==='preset'&&resource(r.key)!=='preset/'+api)throw Error('请先切换到原 API');
+  if(k==='model'&&r.data.api!==api)throw Error('模型渠道不匹配');
+ }
+ if(full&&(!Array.isArray(combo?.global)||combo.global.some(name=>!books.has(name))))throw Error('部分全局书未备份，请使用单项恢复');
+ if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('user'))&&!kinds.has('user'))throw Error('请同时选择关联 User，以免错绑');
+ return kinds;
+}

@@ -199,3 +199,16 @@ test('扫描隔离损坏卡、重复跳过、历史标记变化、关停前保�
  assert.deepEqual((await call('index',{id:history.log[0][0],delta:true})).changed,['world/test']);
  server.exit();
 });
+
+import {checkRestore,undoRows,undoScope} from '../extension/plan.mjs';
+test('单项撤销限制范围，世界书不跨窗口，同类卡冲突在写入前停止',()=>{
+ const rows=[{key:'preset/openai'},{key:'world/a',name:'a',scopes:['global','window']},{key:'card/test'},{key:'model/main',data:{api:'openai'}}];
+ assert.deepEqual(undoRows(rows,undoScope([rows[0]],false)),[rows[0]]);
+ assert.deepEqual(undoRows(rows,undoScope([{key:'world/a',scopes:['global']}],false)),[{...rows[1],scopes:['global']}]);
+ assert.deepEqual(undoRows(rows,undoScope([{key:'library/test'}],false)),[rows[2]]);
+ assert.throws(()=>checkRestore([rows[2],{key:'library/test'}],{},false,'openai'),/同类/);
+ assert.throws(()=>checkRestore([rows[0]],{global:['missing']},true,'openai'),/未备份/);
+ assert.throws(()=>checkRestore([rows[3]],{},false,'other'),/模型/);
+ assert.throws(()=>checkRestore([rows[1],rows[1]],{},false,'openai'),/同名/);
+ assert.deepEqual(undoRows(rows,undoScope(rows,true)),rows);
+});

@@ -1,7 +1,7 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
 import {getThemeObject} from '../../../power-user.js';
 import {saveSettings} from '../../../../script.js';
-import {kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
+import {undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
 import {selected_world_info,world_info,updateWorldInfoSettings,getWorldInfoSettings} from '../../../world-info.js';
 import {user_avatar,setUserAvatar,getUserAvatars} from '../../../personas.js';
 import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} from './core.mjs';
@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.7</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.8</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -306,38 +306,49 @@ async function applyRows(rows,combo,full){
  if(event&&!confirmed)throw Error('酒馆未确认设置保存，请核对');
 
 }
-async function restore(rows,combo={},full=false){
- if(!rows.length)throw Error('请先选择恢复项目');
- const ids=new Set();
- for(const row of rows){
-  const k=kind(row.key);
-  if(k!=='world'&&ids.has(k))throw Error('同类配置请只选一个版本');
-  ids.add(k);
+async function restore(rows,combo={},full=false,resetGlobals=full){
+ if(restoring)throw Error('已有恢复正在进行');
+ const startIdentity=identity();
+ if(!rows.length&&!resetGlobals)throw Error('请先选择恢复项目');
+ const ids=checkRestore(rows,combo,full,ctx().mainApi);
+ const scope=undoScope(rows,full);
+ if(resetGlobals){scope.globals=true;if(!scope.types.includes('world'))scope.types.push('world');if(!scope.worldScopes.includes('global'))scope.worldScopes.push('global')}
+ const missing=full&&combo.omitted?.length?'\n未包含 '+combo.omitted.map(r=>r.name).join('、')+'，这些项目不随组合恢复。':'';
+ const live=choices();
+ for(const r of rows){
+  const k=kind(r.key);
+  if(['self','scripts','regex'].includes(k)&&!live.some(x=>kind(x.key)===k))throw Error('当前缺少 '+r.name+'，无法创建对应的保护版本');
+  if(k==='model'&&r.data.api==='openai'&&r.data.chat_completion_source!==ctx().chatCompletionSettings.chat_completion_source)throw Error('请先在本机选择匹配的模型渠道');
+  if(['card','library','user'].includes(k))await api('binary',{id:r.id,key:r.key});
  }
- if(full&&combo.global?.some(name=>!rows.some(x=>kind(x.key)==='world'&&x.name===name)))throw Error('部分全局书未备份，请使用单项恢复');
  const risk=rows.some(r=>['scripts','regex','card','library','preset','theme'].includes(kind(r.key)));
- const text=rows.map(r=>r.name).join('、');
- if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('user'))&&!ids.has('user'))throw Error('请同时选择关联 User，以免错绑');
+ const text=rows.map(r=>r.name).join('、')||'全局世界书挂载列表';
+
  if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('role'))&&!ids.has('card')&&combo?.role!==role()?.avatar)throw Error('请切换到原角色或联选角色卡');
- if(rows.some(r=>kind(r.key)==='preset'&&resource(r.key)!=='preset/'+ctx().mainApi))throw Error('请先切换到原 API');
- if(!confirm('恢复 '+text+'？\n先保护当前配置，找不到相同版本时会新建。'+(risk?'\n包含脚本、正则或样式，请先确认来源可信。':'')+'\n请先保存编辑器草稿，操作中不要切换聊天。'))return;
+
+ if(resetGlobals&&!full&&!confirm('撤销会重置全局世界书挂载顺序，之后手动调整的挂载也会被替换。继续吗？'))return;
+ if(!confirm('恢复 '+text+'？\n先保护当前配置，找不到相同版本时会新建。'+missing+(risk?'\n包含脚本、正则或样式，请先确认来源可信。':'')+'\n请先保存编辑器草稿，操作中不要切换聊天。'))return;
  const original=identity();
+ if(original!==startIdentity||restoring)throw Error('窗口或恢复状态已变化，请重试');
  restoring=true;clearTimeout(staging);
  try{
   const before=await collect(choices()),protection=await api('backup',{items:before,note:'恢复前保护'});
   if(!protection.synced&&!confirm('仅有本地保护版本 '+protection.id.slice(0,8)+'，仍离线继续？'))return;
   if(original!==identity())throw Error('窗口已改变，未执行恢复');
+  const rememberUndo=()=>localStorage.setItem('tc-undo-v2',JSON.stringify({id:protection.id,scope,context:identity()}));
+  rememberUndo();
   localStorage.setItem('tc-last-protection',protection.id);
   try{
-   await applyRows(rows,combo,full);
+   await applyRows(rows,combo,resetGlobals);
+   rememberUndo();
    const after=await api('backup',{items:await collect(choices()),note:'恢复 '+text});
    show(after);status($('output').textContent+' · 刷新页面加载扩展与美化。历史页可撤销。');
   }catch(err){
    let result='请从历史中手动恢复';
    if(original===identity()){
     try{
-     const old=before.filter(x=>kind(x.key)!=='combo'&&(ids.has(kind(x.key))||kind(x.key)==='card'&&ids.has('library'))).map(x=>({...x,id:protection.id}));
-     await applyRows(old,before.at(-1).data,full);result='已尝试恢复操作前版本，请核对';
+     const old=undoRows(before.slice(0,-1),scope).map(x=>({...x,id:protection.id}));
+     await applyRows(old,before.at(-1).data,scope.globals);result='已尝试恢复操作前版本，请核对';
     }catch{}
    }
    throw Error(err.message+' · '+result+' '+protection.id.slice(0,8));
@@ -396,7 +407,14 @@ async function history(){
   if(i<0)throw Error('未找到更早的快照');const d=boxes[i];d.hidden=false;d.open=true;d.scrollIntoView();status('已定位 '+h.log[i][1]);
  });
  const undo=localStorage.getItem('tc-last-protection');
- if(undo)btn('撤销恢复',async()=>{const combo=(await api('get',{id:undo,key:'combo/current'})).data;await restore(await historical(undo,combo),combo,true)});
+ if(undo)btn('撤销恢复',async()=>{
+  const info=JSON.parse(localStorage.getItem('tc-undo-v2')||'null');
+  if(info?.id!==undo)throw Error('旧版保护记录缺少操作范围，请从历史手动选择 '+undo.slice(0,8));
+  if(info.context!==identity())throw Error('角色、窗口或 User 已切换，请回原窗口撤销，或从历史手动恢复');
+  const combo=(await api('get',{id:undo,key:'combo/current'})).data;
+  const rows=undoRows(await historical(undo,combo),info.scope);
+  await restore(rows,combo,info.scope.full,info.scope.globals);
+ });
  for(const [id,date,msg] of h.log){
   const box=el('details'),title=el('summary',new Date(date).toLocaleString()+' · '+(h.index.stars[id]?'★ '+h.index.stars[id]+' · ':'')+brief(msg),box);
   if(msg!==brief(msg))el('p',msg.slice(brief(msg).length).trim(),box);
