@@ -11,6 +11,8 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const valid=s=>/^[a-f0-9]{40}$/.test(s);
 const json=x=>JSON.stringify(x,null,2)+'\n';
 export function guard(s){
+ // Ignore a computed query parameter only when the entire value is a JS placeholder.
+ s=s.replace(/([?&](?:key|token|api_key)=)\$\{(?:encodeURIComponent\()?[\w$.]+\)?\}(?=[&`"'])/gi,'');
  if(/"(?:api[_-]?key|access_token|authorization|cookie|password|secret|refresh_token|private_key)"\s*:\s*"[^"]+|(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{18,}|https?:\/\/[^/\s"]+:[^/\s"]+@|[?&](?:key|token|api_key)=[^&\s"]+/i.test(s))throw Error('疑似含凭证，已停止归档');
 }
 export function cardData(b){
@@ -32,8 +34,14 @@ export function cardData(b){
  return card;
 }
 export function reading(x){
- const rows=x.entries||x.prompts||x.questions||x.data?.character_book?.entries||{};
- return Object.entries(rows).map(([key,v])=>({id:hash(String(v.uid??v.identifier??v.id??key)+'/'+key).slice(0,20),text:'# '+String(v.comment||v.name||key).replace(/[<>\r\n]/g,' ')+'\n\n'+String(v.content??v.text??'').split('\n').map(l=>'    '+l).join('\n')+'\n'}));
+ const rows=Array.isArray(x)?x:x.entries||x.prompts||x.questions||x.data?.character_book?.entries||{};
+ const seen=new Set();
+ return Object.entries(rows).filter(([,v])=>v&&typeof v==='object').map(([key,v])=>{
+  const uid=String(v.uid??v.identifier??v.id??key);
+  const id=hash(seen.has(uid)?uid+'/'+key:uid).slice(0,20);seen.add(uid);
+  const body=v.scriptName?json({order:Number(key)+1,...v}):v.content??v.text??'';
+  return {id,text:'# '+String(v.comment||v.name||v.scriptName||key).replace(/[<>\r\n]/g,' ')+'\n\n'+String(body).split('\n').map(l=>'    '+l).join('\n')+'\n'};
+ });
 }
 export async function command(dir,...args){
  return (await run('git',['-C',dir,...args],{env:{...process.env,GIT_TERMINAL_PROMPT:'0'},maxBuffer:64*1024*1024,timeout:90000})).stdout.trimEnd();

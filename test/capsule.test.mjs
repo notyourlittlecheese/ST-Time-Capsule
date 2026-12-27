@@ -7,7 +7,8 @@ import {merge,same,selfCheck,changes} from '../extension/core.mjs';
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'capsule-test-'));
 process.env.CAPSULE_DIR=root;
 delete process.env.CAPSULE_TOKEN;
-const {snapshot,command,cardData,guard,init}=await import('../server/index.mjs');
+delete process.env.CAPSULE_REPO;
+const {snapshot,command,cardData,guard,init,reading}=await import('../server/index.mjs');
 test('PNG 解码、截断和凭证拦截',()=>{
  const body=Buffer.from('chara\0'+Buffer.from('{"data":{"name":"测试"}}').toString('base64'));
  const chunk=Buffer.alloc(body.length+12);chunk.writeUInt32BE(body.length);chunk.write('tEXt',4);body.copy(chunk,8);
@@ -39,4 +40,21 @@ test('真实 Git 快照、重复跳过、历史回读与身份隔离',async()=>{
  assert.equal((await call({op:'history'})).log.length,2);
  assert.ok((await call({op:'get',id:'../bad',key:item.key})).error);
  assert.equal(await git('status','--porcelain'),'');
+});
+ 
+import {bundle,safePreset,splitHints} from '../extension/core.mjs';
+test('组合保存、动态参数与真实查询值区分',()=>{
+ const rules=[{id:'a',findRegex:'one',disabled:true,scriptName:'old'},{id:'b',findRegex:'two',disabled:false,scriptName:'new'}];
+ const pack=bundle([{data:{custom_css:'body{}'}},{data:{type:'script',content:'fetch(\u0060/path?key=${encodeURIComponent(code)}\u0060)'}},{data:rules}]);
+ guard(JSON.stringify(pack));assert.throws(()=>guard('/path?key=literal'));
+ assert.equal(reading(rules).length,2);
+ assert.deepEqual(pack.resources[2].data,rules);
+ assert.throws(()=>bundle([{data:rules}]));
+});
+test('保留提示词分组但不保存对话数据，拆分只作提示',()=>{
+ const chatHistory={groupId:'group',messages:['private']};
+ const d=safePreset({extensions:{baibaiToolkit:{presetPromptGroups:{prompts:{chatHistory}}}}});
+ assert.deepEqual(d.extensions.baibaiToolkit.presetPromptGroups.prompts.chatHistory,{groupId:'group'});
+ const a={entries:[{comment:'成员',content:'青竹与细雨'}]},b={entries:[{comment:'成员｜青竹'},{comment:'成员｜细雨'}]};
+ assert.equal(splitHints(a,b)[0].targets.length,2);
 });

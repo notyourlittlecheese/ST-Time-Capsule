@@ -1,7 +1,7 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
 import {selected_world_info,world_info,updateWorldInfoSettings} from '../../../world-info.js';
 import {user_avatar} from '../../../personas.js';
-import {clean,changes,merge,same,pick,selfCheck} from './core.mjs';
+import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} from './core.mjs';
 const ctx=()=>SillyTavern.getContext(),sc='sillytavern_self_check';
 const config='tc-auto-v1';
 async function api(op,fields={}){
@@ -23,7 +23,7 @@ function reset(){main.replaceChildren();foot.replaceChildren();main.scrollTop=0}
 const show=r=>status((r.changed===false?'无新变化 · ':'')+(r.synced?'已同步到私有仓库':'仅保存在本地 · 未同步')+(r.id?' · '+r.id.slice(0,8):'')+(r.warning?' · '+r.warning:''));
 const identity=()=>JSON.stringify([ctx().characters[ctx().characterId]?.avatar,ctx().chatId,user_avatar]);
 const role=()=>ctx().characters[ctx().characterId];
-const preset=()=>{const c=ctx(),p=c.getPresetManager();return {key:'preset/'+c.mainApi,name:p.getSelectedPresetName(),data:clean(c.mainApi==='openai'?getChatCompletionPreset():p.getPresetSettings(p.getSelectedPresetName()))}};
+const preset=()=>{const c=ctx(),p=c.getPresetManager();return {key:'preset/'+c.mainApi,name:p.getSelectedPresetName(),data:safePreset(c.mainApi==='openai'?getChatCompletionPreset():p.getPresetSettings(p.getSelectedPresetName()))}};
 function choices(){
  const c=ctx(),e=c.extensionSettings,u=c.powerUserSettings,ch=role(),items=[];
  const add=(key,name,data,extra={})=>items.push({key,name,data,...extra});
@@ -112,7 +112,7 @@ async function restore(rows){
   if(id!==identity())throw Error('窗口已变化，请核查已恢复项');
   if(key==='preset/'+c.mainApi){
    if(same(preset().data,data))continue;
-   const match=pm.getAllPresets().find(n=>same(clean(pm.getCompletionPresetByName(n)||{}),data));
+   const match=pm.getAllPresets().find(n=>same(safePreset(pm.getCompletionPresetByName(n)||{}),data));
    if(match)await pm.selectPreset(pm.findPreset(match));
    else await pm.savePreset(name+' · '+Date.now(),data);
    if(c.mainApi==='openai')await getPresetApplicationPromise();
@@ -143,6 +143,10 @@ async function history(){
     const get=async()=> (await api('get',{id,key})).data;
     const actions=el('div','',d,'bar');
     btn('下载',async()=>download(meta.name+'.json',await get()),actions);
+    if(key.startsWith('style-pack/'))btn('取出配套文件',async()=>{
+     const pack=await get();
+     for(const r of pack.resources)btn('下载 '+r.kind,()=>download(r.name,r.data),d);
+    },actions);
     if(meta.ext)btn('原附件',async()=>download(meta.name+'.'+meta.ext,new Blob([Uint8Array.from(atob((await api('binary',{id,key})).base64),c=>c.charCodeAt(0))])),actions);
     btn('查看',async()=>{const data=await get();preview(data);el('pre',JSON.stringify(data,null,2),d)},actions);
     if(h.index.items[key])btn('对比最新',async()=>diff(await get(),(await api('get',{id:h.log[0][0],key})).data),actions);
@@ -169,6 +173,18 @@ function author(){
   const [a,b,c]=await Promise.all(inputs.map(i=>i.files[0]?readInput(i.files[0]):null));if(!b||!c)throw Error('请提供个人版和作者新版');
   reset();btn('返回',author);preview(c.data);diff(b.data,c.data);
   if(!a){status('缺少共同原版 · 仅展示差异');return}
+  const hints=splitHints(a.data,b.data);
+  if(hints.length){
+   const warning=el('section','');
+   main.prepend(warning);
+   el('h3','可能有拆分条目 · 请先核对',warning);
+   for(const h of hints)el('p',h.title+' → '+h.targets.join('、'),warning);
+   el('p','按正文中出现的名称推测，不能直接按编号覆盖。建议先在个人版手动调整。',warning);
+   status('检测到疑似拆分，暂停自动合并。可继续看差异。');return;
+  }
+  if([a,b,c].some(v=>v.data.data?.character_book)&&![a,b,c].every(v=>v.data.data?.character_book)){
+   status('角色卡和外置世界书格式不同，仅比较，不合并。');return;
+  }
   const conflicts=new Map();
   merge(a.data,b.data,c.data,(path,old,mine,theirs)=>{
    el('h3',path);const select=el('select');
@@ -186,6 +202,14 @@ function author(){
 }
 async function settings(){
  reset();const list=await api('list');
+ el('h3','配套美化归档');
+ el('p','同时选择主题和脚本 JSON，可附加一份正则。只保存文件，不执行脚本。');
+ const packName=field('组合名称'),files=field('');files.type='file';files.accept='.json';files.multiple=true;
+ btn('保存组合',async()=>{
+  const name=packName.value.trim();if(!name)throw Error('请填写组合名称');
+  const data=bundle(await Promise.all([...files.files].map(async f=>({name:f.name,data:JSON.parse((await f.text()).replace(/^\uFEFF/,''))}))));
+  show(await api('backup',{items:[{key:'style-pack/'+name,name,data}],note:'归档配套美化'}));
+ },main);
  const auto=check('自动归档新卡与修改 · 前端运行时',localStorage.getItem(config)==='yes');
  auto.onchange=()=>{localStorage.setItem(config,auto.checked?'yes':'no');if(auto.checked)scan().catch(e=>status(e.message))};
  el('p','自动归档只包含角色 PNG 和内嵌内容。首次启用后，已有卡可在下方勾选归档。');
