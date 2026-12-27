@@ -229,3 +229,13 @@ test('作者改写首条和删除候选开场白均可拒绝',()=>{
  assert.deepEqual(mergeResources(a,a,c,(_,old,mine)=>mine),a);
  assert.deepEqual(mergeResources(a,a,c,(_,old,mine,theirs)=>theirs),c);
 });
+
+import {conflictInfo} from '../extension/plan.mjs';
+test('正文、配置和附加字段分组，不把条目开关当正文',()=>{
+ const book={entries:{3:{comment:'示例标题'}}};
+ const keys=['/entries/3/content','/entries/6/content','/extensions','/character_version','/tags','/_wm'];
+ assert.deepEqual(keys.map(p=>conflictInfo(p,book).group),['text','text','config','meta','meta','meta']);
+ assert.equal(conflictInfo(keys[0],book).title,'条目 3 · 示例标题');
+ assert.equal(conflictInfo('/entries/3/disable',book).group,'config');
+ assert.equal(conflictInfo('/data/alternate_greetings/1').group,'text');
+});

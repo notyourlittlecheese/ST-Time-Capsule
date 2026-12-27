@@ -1,7 +1,7 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
 import {getThemeObject} from '../../../power-user.js';
 import {saveSettings} from '../../../../script.js';
-import {undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
+import {conflictInfo,undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
 import {selected_world_info,world_info,updateWorldInfoSettings,getWorldInfoSettings} from '../../../world-info.js';
 import {user_avatar,setUserAvatar,getUserAvatars} from '../../../personas.js';
 import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} from './core.mjs';
@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.10</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.11</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -181,10 +181,10 @@ async function backup(){
 function download(name,data){
  const a=document.createElement('a');a.href=URL.createObjectURL(data instanceof Blob?data:new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
-function preview(data){
+function preview(data,parent=main){
  const c=data.data||data;
  for(const [i,t] of [c.first_mes,...(c.alternate_greetings||[])].entries()){
-  if(!t)continue;el('h3','开场白 '+(i+1));const p=el('pre',t,main,'clip'),bar=el('div','',main,'bar');p.style.webkitLineClamp=localStorage.getItem('tc-lines')||'4';
+  if(!t)continue;el('h3','开场白 '+(i+1),parent);const p=el('pre',t,parent,'clip'),bar=el('div','',parent,'bar');p.style.webkitLineClamp=localStorage.getItem('tc-lines')||'4';
   btn('展开 / 折叠',()=>p.classList.toggle('clip'),bar);
   btn('全屏',()=>{
    const view=el('section','',panel,'tc-reader'),controls=el('div','',view,'bar'),text=el('pre',t,view);
@@ -197,7 +197,7 @@ function preview(data){
    btn('行距',()=>{prefs[1]=prefs[1]>=2.1?1.4:prefs[1]+0.2;layout()},controls);
    btn('关闭',()=>view.remove(),controls);layout();
   },bar);
-  btn('渲染',()=>{const f=el('iframe');f.setAttribute('sandbox','');f.srcdoc='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'+t.replace(/<meta\b[^>]*>/gi,'')},bar);
+  btn('渲染',()=>{const f=el('iframe','',parent);f.setAttribute('sandbox','');f.srcdoc='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'+t.replace(/<meta\b[^>]*>/gi,'')},bar);
  }
 }
 function readable(value,parent,cls=''){
@@ -229,9 +229,9 @@ function readable(value,parent,cls=''){
  const raw=el('details','',parent);el('summary','查看原始 JSON',raw);
  raw.ontoggle=()=>{if(raw.open&&!raw.querySelector('pre'))el('pre',JSON.stringify(value,null,2),raw,cls)};
 }
-function diff(a,b){
- const d=changes(a,b);el('h3',d.length+' 处差异 '+summary(a,b));
- for(const x of d){const box=el('details');el('summary',x.path,box);el('strong','修改前',box);readable(x.old,box,'old');el('strong','修改后',box);readable(x.value,box,'new')}
+function diff(a,b,parent=main){
+ const d=changes(a,b);el('h3',d.length+' 处差异 '+summary(a,b),parent);
+ for(const x of d){const box=el('details','',parent);el('summary',x.path,box);el('strong','修改前',box);readable(x.old,box,'old');el('strong','修改后',box);readable(x.value,box,'new')}
 }
 
 async function applyRows(rows,combo,full){
@@ -606,41 +606,79 @@ async function author(){
   const review=()=>{
    for(const list of Object.values(links))if(list.some(k=>!Object.hasOwn(b.data.entries||{},k)))throw Error('请核对目标编号');
    reset();btn('返回',author);
-   const conflicts=new Map();
+   const conflicts=new Map(),groups={};
+   el('h3','核对合并内容');
+   el('p',name,main,'tc-series');
+   const meter=el('div','',main,'tc-meter');
+   for(const [id,title,hint] of [
+    ['text','正文','逐条选择保留我的、采用作者或手动编辑。'],
+    ['config','功能配置','可能影响触发方式、顺序或脚本，请核对后再归档。'],
+    ['meta','版本与附加信息','默认保留我的版本。展开可核对标签、版本号和附加标识。']
+   ]){
+    const area=el('details','',main,'tc-group tc-'+id);
+    const head=el('summary',title,area),count=el('span','',head);
+    el('p',hint,area,'tc-help');area.open=id==='text';area.hidden=true;
+    groups[id]={area,count,n:0};
+   }
    mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
-    const entry=/^\/entries\/([^/]+)\/content$/.exec(p)?.[1];
-    const title=b.data.entries?.[entry]?.comment||c.data.entries?.[entry]?.comment||a.data.entries?.[entry]?.comment;
-    el('h3',entry?'条目 '+entry+' · '+(title||'正文'):p);
+    const {group,title}=conflictInfo(p,b.data,c.data,a.data);
+    const g=groups[group];g.area.hidden=false;g.count.textContent=String(++g.n);
+    const card=el('article','',g.area,'tc-conflict');
+    el('h3',title,card);
     const plain=!p.startsWith('拆分/')&&[old,mine,theirs].some(x=>typeof x==='string')&&[old,mine,theirs].every(x=>x===undefined||typeof x==='string');
-    const select=el('select');
-    if(/\/(first_mes|alternate_greetings\/\d+)$/.test(p)&&typeof theirs==='string')preview({first_mes:theirs});
+    const select=el('select','',card);select.setAttribute('aria-label',title+'的处理方式');
     const opts=p.startsWith('拆分/')?['保留个人条目','按下方 JSON 数组手动合并']:['保留我的','采用作者',plain?'手动编辑正文':'手动编辑 JSON'];
     opts.forEach(t=>el('option',t,select));
-    const edit=el('textarea');edit.value=plain?(mine??theirs??''):JSON.stringify(mine??null,null,2);edit.rows=7;
+    const edit=el('textarea','',card);edit.value=plain?(mine??theirs??''):JSON.stringify(mine??null,null,2);edit.rows=7;
     edit.setAttribute('aria-label',plain?'手动编辑正文':'手动编辑 JSON');
-    const shown=el('div');
+    const shown=el('div','',card,'tc-chosen');
+    const expand=btn('展开全文',()=>{const clipped=shown.classList.toggle('tc-short');expand.textContent=clipped?'展开全文':'收起全文'},card,'tc-expand');
     const refresh=()=>{
      const manual=select.selectedIndex===opts.length-1;
      edit.hidden=!manual;shown.hidden=manual;shown.replaceChildren();
-     if(!manual)readable(select.selectedIndex===0?mine:theirs,shown);
+     const value=select.selectedIndex===0?mine:theirs;
+     card.dataset.choice=manual?'edit':select.selectedIndex===0?'mine':'author';
+     expand.hidden=manual||typeof value!=='string'||(value.length<100&&value.split('\n').length<5);
+     shown.classList.toggle('tc-short',!expand.hidden);expand.textContent='展开全文';
+     if(!manual)readable(value,shown);
     };
     select.onchange=refresh;refresh();
-    const d=el('details');el('summary','对照三个版本',d);
+    const d=el('details','',card);el('summary','对照三个版本',d);
+    el('p',p,d,'tc-help');
     for(const [label,v] of [['A · 共同原版',old],['B · 我的版本',mine],['C · 作者新版',theirs]]){
-     el('strong',label,d);readable(v,d);
+     const pane=el('div','',d,'tc-variant');el('strong',label,pane);
+     if(/\/(first_mes|alternate_greetings\/\d+)$/.test(p)&&typeof v==='string'&&v)preview({first_mes:v},pane);
+     else readable(v,pane);
     }
     if(plain){const raw=el('details','',d);el('summary','查看原始 JSON',raw);el('pre',JSON.stringify({old,mine,theirs},null,2),raw)}
-    const persist=check('后续优先保留我的修改',keep.has(p));
+    const persist=check('后续优先保留我的修改',keep.has(p),card);
     conflicts.set(p,{select,edit,persist,plain});return mine;
    },links);
+   if(!groups.text.n){
+    const first=Object.values(groups).find(g=>g.n);
+    if(first&&first!==groups.meta)first.area.open=true;
+   }
+   const updateMeter=()=>{
+    const choices=[...conflicts.values()].map(x=>x.select.closest('article').dataset.choice);
+    meter.replaceChildren();
+    for(const [k,t] of [['mine','我的'],['author','作者'],['edit','手动']])el('span',t+' '+choices.filter(x=>x===k).length,meter,'tc-'+k);
+   };
+   for(const {select} of conflicts.values())select.addEventListener('change',updateMeter);
+   updateMeter();meter.hidden=!conflicts.size;
+   if(!conflicts.size)el('p','没有冲突，可以直接预览自动合并的内容。');
    const result=()=>mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
     const {select,edit,persist,plain}=conflicts.get(p);if(persist.checked)keep.add(p);else keep.delete(p);
     if(select.selectedIndex===0)return mine;
     if(select.selectedIndex===1&&!p.startsWith('拆分/'))return theirs;
     return plain?edit.value:JSON.parse(edit.value);
    },links);
-   status(conflicts.size+' 处需要核对 · 合并后请检查脚本和开场白');
-   btn('预览结果',()=>diff(b.data,result()));
+   status('正文 '+groups.text.n+' · 功能配置 '+groups.config.n+' · 附加信息 '+groups.meta.n);
+   const output=el('div','',main);
+   btn('预览结果',()=>{
+    const merged=result();output.replaceChildren();
+    const start=el('h3','预览 · 我的版本 → 合并稿',output);
+    diff(b.data,merged,output);start.scrollIntoView({block:'start'});
+   });
    btn('下载草稿',()=>download(name+'-草稿.json',result()),main);
    btn('确认归档',async()=>{
     const data=result();

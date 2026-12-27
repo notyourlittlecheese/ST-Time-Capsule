@@ -154,3 +154,18 @@ export function checkRestore(rows,combo,full,api){
  if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('user'))&&!kinds.has('user'))throw Error('请同时选择关联 User，以免错绑');
  return kinds;
 }
+
+export function conflictInfo(path,...sources){
+ const fields={tags:'标签',_wm:'附加标识',_build:'构建信息',character_version:'版本号',extensions:'扩展配置',first_mes:'首条开场白',alternate_greetings:'候选开场白',description:'描述',content:'正文',personality:'性格',scenario:'场景',mes_example:'示例对话',regex_scripts:'正则脚本',enabled:'启用状态',disable:'停用状态',order:'排序',position:'插入位置'};
+ const parts=path.split('/').filter(Boolean),root=parts[0],last=parts.at(-1);
+ const meta=['tags','_wm','_build','character_version'].includes(root)||root==='data'&&['tags','character_version'].includes(parts[1]);
+ const entry=root==='entries'?parts[1]:null;
+ const label=sources.map(x=>x?.entries?.[entry]?.comment).find(Boolean);
+ const greeting=parts.includes('alternate_greetings');
+ const text=root==='拆分'||greeting||['content','first_mes','description','personality','scenario','mes_example','system_prompt','post_history_instructions'].includes(last)||entry!=null&&parts.length===2;
+ const group=meta?'meta':text?'text':'config';
+ const title=entry!=null?'条目 '+entry+' · '+(label||fields[last]||last)+(label&&last!=='content'&&parts.length>2?' · '+(fields[last]||last):''):
+ greeting?'候选开场白'+(/^\d+$/.test(last)?' '+(Number(last)+1):''):
+ root==='拆分'?'拆分条目 '+parts[1]:fields[last]||fields[root]||last||'完整文件';
+ return {group,title};
+}
