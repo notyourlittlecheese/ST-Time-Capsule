@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.11</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.12</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -215,13 +215,22 @@ function readable(value,parent,cls=''){
   }
  }else{
   const source=value.data?.name?value.data:value;
+  let fields=parent;
+  if(typeof source.content==='string'){
+   if(source.disable===true||source.disabled===true||source.enabled===false)el('small','已停用',parent,'tc-help');
+   readable(source.content,parent,cls);
+   if(Object.keys(source).length>1){
+    fields=el('details','',parent,'tc-params');el('summary','条目参数',fields);
+   }
+  }
   for(const [key,v] of Object.entries(source)){
+   if(key==='content'&&typeof v==='string')continue;
    if(typeof v==='string'||v===null||typeof v!=='object'){
-    el('strong',key,parent);readable(v,parent,cls);
+    el('strong',key,fields);readable(v,fields,cls);
    }else if(!Object.keys(v).length){
-    el('pre',key+' · '+JSON.stringify(v),parent,cls);
+    el('pre',key+' · '+JSON.stringify(v),fields,cls);
    }else{
-    const box=el('details','',parent);el('summary',key,box);
+    const box=el('details','',fields);el('summary',key,box);
     box.ontoggle=()=>{if(box.open&&box.children.length===1)readable(v,box,cls)};
    }
   }
@@ -626,23 +635,33 @@ async function author(){
     const card=el('article','',g.area,'tc-conflict');
     el('h3',title,card);
     const plain=!p.startsWith('拆分/')&&[old,mine,theirs].some(x=>typeof x==='string')&&[old,mine,theirs].every(x=>x===undefined||typeof x==='string');
-    const select=el('select','',card);select.setAttribute('aria-label',title+'的处理方式');
-    const opts=p.startsWith('拆分/')?['保留个人条目','按下方 JSON 数组手动合并']:['保留我的','采用作者',plain?'手动编辑正文':'手动编辑 JSON'];
-    opts.forEach(t=>el('option',t,select));
+    const split=p.startsWith('拆分/');
+    const opts=split?['保留我的','手动合并']:['保留我的','采用作者','手动编辑'];
+    const modes=el('div','',card,'tc-modes');
+    modes.setAttribute('role','group');modes.setAttribute('aria-label',title+'的处理方式');
+    const select={selectedIndex:0};
+    const buttons=opts.map((t,i)=>btn(t,()=>{
+     select.selectedIndex=i;refresh();updateMeter();
+    },modes));
+    const hint=el('p','',card,'tc-help');
     const edit=el('textarea','',card);edit.value=plain?(mine??theirs??''):JSON.stringify(mine??null,null,2);edit.rows=7;
     edit.setAttribute('aria-label',plain?'手动编辑正文':'手动编辑 JSON');
     const shown=el('div','',card,'tc-chosen');
     const expand=btn('展开全文',()=>{const clipped=shown.classList.toggle('tc-short');expand.textContent=clipped?'展开全文':'收起全文'},card,'tc-expand');
     const refresh=()=>{
      const manual=select.selectedIndex===opts.length-1;
+     buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===select.selectedIndex)));
      edit.hidden=!manual;shown.hidden=manual;shown.replaceChildren();
      const value=select.selectedIndex===0?mine:theirs;
      card.dataset.choice=manual?'edit':select.selectedIndex===0?'mine':'author';
-     expand.hidden=manual||typeof value!=='string'||(value.length<100&&value.split('\n').length<5);
+     const body=typeof value==='string'?value:value?.content;
+     hint.textContent=split?'该条已拆分，需手动分配作者改动。':manual?(plain?'直接编辑正文，回车即可换行。':'请编辑完整 JSON，包括条目参数。'):theirs===undefined?'作者新版没有此项，采用作者会移除该项。':mine===undefined?'个人版没有此项，保留我的将不加入此项。':'';
+     hint.hidden=!hint.textContent;
+     expand.hidden=manual||typeof body!=='string'||(body.length<100&&body.split('\n').length<5);
      shown.classList.toggle('tc-short',!expand.hidden);expand.textContent='展开全文';
      if(!manual)readable(value,shown);
     };
-    select.onchange=refresh;refresh();
+    refresh();
     const d=el('details','',card);el('summary','对照三个版本',d);
     el('p',p,d,'tc-help');
     for(const [label,v] of [['A · 共同原版',old],['B · 我的版本',mine],['C · 作者新版',theirs]]){
@@ -652,18 +671,18 @@ async function author(){
     }
     if(plain){const raw=el('details','',d);el('summary','查看原始 JSON',raw);el('pre',JSON.stringify({old,mine,theirs},null,2),raw)}
     const persist=check('后续优先保留我的修改',keep.has(p),card);
-    conflicts.set(p,{select,edit,persist,plain});return mine;
+    conflicts.set(p,{select,edit,persist,plain,card});return mine;
    },links);
    if(!groups.text.n){
     const first=Object.values(groups).find(g=>g.n);
     if(first&&first!==groups.meta)first.area.open=true;
    }
    const updateMeter=()=>{
-    const choices=[...conflicts.values()].map(x=>x.select.closest('article').dataset.choice);
+    const choices=[...conflicts.values()].map(x=>x.card.dataset.choice);
     meter.replaceChildren();
     for(const [k,t] of [['mine','我的'],['author','作者'],['edit','手动']])el('span',t+' '+choices.filter(x=>x===k).length,meter,'tc-'+k);
    };
-   for(const {select} of conflicts.values())select.addEventListener('change',updateMeter);
+
    updateMeter();meter.hidden=!conflicts.size;
    if(!conflicts.size)el('p','没有冲突，可以直接预览自动合并的内容。');
    const result=()=>mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
