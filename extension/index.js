@@ -25,16 +25,16 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.6.4</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 <small>0.6.5</small></strong><button>关闭</button></header><nav></nav><main></main><output aria-live="polite">本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
 const status=s=>$('output').textContent=s;
 function el(tag,t='',parent=main,cls=''){const e=document.createElement(tag);e.className=cls;e.textContent=t;parent.append(e);return e}
 function btn(t,fn,parent=foot,cls=''){const b=el('button',t,parent,cls);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){status('未完成 · '+e.message)}finally{b.disabled=false}};return b}
-function field(h,v='',p=main){const i=el('input','',p);i.placeholder=h;i.value=v;return i}
-function filePicker(label,accept,multiple=false){
- const box=el('div','',main,'tc-picker'),input=el('input','',box);
+function field(h,v='',p=main){const i=el('input','',p);i.placeholder=h;i.setAttribute('aria-label',h);i.value=v;return i}
+function filePicker(label,accept,multiple=false,parent=main){
+ const box=el('div','',parent,'tc-picker'),input=el('input','',box);
  input.type='file';input.accept=accept;input.multiple=multiple;input.hidden=true;
  const open=el('button',label,box,'go');open.type='button';open.onclick=()=>input.click();
  const tip=el('span','未选择文件',box);tip.setAttribute('aria-live','polite');
@@ -43,7 +43,7 @@ function filePicker(label,accept,multiple=false){
 }
 function check(t,on=true,p=main){const l=el('label',t,p),i=document.createElement('input');i.type='checkbox';i.checked=on;l.prepend(i);return i}
 function reset(){main.replaceChildren();foot.replaceChildren();main.scrollTop=0}
-const show=r=>{status((r.changed===false?'无新变化 · ':'')+(r.synced?'已同步到私有仓库':'仅保存在本地 · 未同步')+(r.id?' · '+r.id.slice(0,8):'')+(r.warning?' · '+r.warning:''));if(r.url){const a=el('a',' 查看提交',$('output'));a.href=r.url;a.target='_blank';a.rel='noopener noreferrer'}};
+const show=r=>{status((r.changed===false?'无新变化 · ':'')+(r.synced?'已同步到私有仓库':remoteConfigured?'仅保存在本地 · 未同步':'仅保存在本地')+(r.id?' · '+r.id.slice(0,8):'')+(r.warning&&r.warning!=='尚未设置远端'?' · '+r.warning:''));if(r.url){const a=el('a',' 查看提交',$('output'));a.href=r.url;a.target='_blank';a.rel='noopener noreferrer'}};
 const identity=()=>JSON.stringify([ctx().characters[ctx().characterId]?.avatar,ctx().chatId,user_avatar]);
 const role=()=>ctx().characters[ctx().characterId];
 const preset=()=>{const c=ctx(),p=c.getPresetManager();return {key:'preset/'+c.mainApi,name:p.getSelectedPresetName(),data:safePreset(c.mainApi==='openai'?getChatCompletionPreset():p.getPresetSettings(p.getSelectedPresetName()))}};
@@ -130,12 +130,30 @@ async function storage(page){
 async function backup(){
  if(!await storage(backup))return;
  reset();const id=identity(),rows=choices(),selected=[];
- el('h3','当前配置');el('p','按已保存状态归档 · 请先保存编辑器草稿');
- for(const x of rows){const i=check(({preset:'预设',world:'世界书',user:'User',card:'角色卡'}[x.key.split('/')[0]]||'配置')+'  ·  '+x.name,!x.optional);selected.push([x,i]);if(x.card)i.onchange=()=>selected.forEach(([r,b])=>{if(r.optional)b.checked=i.checked})}
- if(!rows.some(r=>r.key==='scripts/global'))el('p','未识别酒馆助手脚本接口，未包含全局脚本。');
- if(!rows.some(r=>r.key==='self/check'))el('p','未检测到自检配置。');
- const scope=el('p');
- const updateScope=()=>{const missing=selected.filter(([,i])=>!i.checked).map(([r])=>r.name);scope.textContent=missing.length?'本次未选，无法随组合恢复 · '+missing.join('、'):'已选择全部列出项'};
+ const heading=el('div','',main,'tc-heading');
+ el('h3','备份范围',heading);const count=el('span','',heading,'tc-count');
+ el('p','请先保存编辑器草稿。备份不包含聊天记录。',main,'tc-help');
+ const groups=new Map();
+ const scopes={global:'全局',window:'当前聊天',role:'角色',user:'人设'};
+ const section=x=>x.world?'世界书':x.optional?'角色与人设':['theme','scripts','regex'].includes(kind(x.key))?'美化与脚本':'提示词与模型';
+ for(const title of ['提示词与模型','世界书','角色与人设','美化与脚本']){
+  const members=rows.filter(x=>section(x)===title);if(!members.length)continue;
+  const group=el('section','',main,'tc-section');
+  el('h4',title,group);
+  for(const x of members)groups.set(x,group);
+ }
+ for(const x of rows){
+  const group=groups.get(x),i=check('',!x.optional,group);
+  const label=i.parentElement;el('span',x.name,label);
+  const tag=x.world?[...new Set(x.scopes)].map(s=>scopes[s]||s).join(' / '):({preset:'预设',user:'人设',card:'角色卡'})[kind(x.key)];
+  if(tag)el('small',tag,label,'tc-tag');
+  selected.push([x,i]);
+  if(x.card)i.onchange=()=>selected.forEach(([r,b])=>{if(r.optional)b.checked=i.checked});
+ }
+ const missingPlugins=[!rows.some(r=>r.key==='scripts/global')&&'助手脚本',!rows.some(r=>r.key==='self/check')&&'自检配置'].filter(Boolean);
+ if(missingPlugins.length)el('p','未检测到 '+missingPlugins.join('、'),main,'tc-help');
+ const scope=el('p','',main,'tc-help');
+ const updateScope=()=>{const missing=selected.filter(([,i])=>!i.checked).map(([r])=>r.name);count.textContent='已选 '+(selected.length-missing.length)+' / '+selected.length;scope.textContent=missing.length?'不随组合恢复 · '+missing.join('、'):'已选择全部列出项'};
  for(const [,i] of selected)i.addEventListener('change',updateScope);updateScope();
  const folders=field('角色目录，多选用中文逗号分隔',role()?.name||'');if(!role())folders.style.setProperty('display','none','important');
  const note=field('写下这次为什么修改（可选）');
@@ -167,19 +185,22 @@ async function backup(){
   return {items,note:note.value,binding:scoped?{card,folders:dirs}:undefined};
  };
  btn('查看差异',async()=>{
-  const b=await prepare(),h=await api('history');el('h3','本次选择');
+  const b=await prepare(),h=await api('history');if(token!==pageToken)return;
+  main.querySelector('.tc-diff')?.remove();
+  const view=el('section','',main,'tc-section tc-diff');el('h4','本次选择',view);view.scrollIntoView({block:'start'});
   for(const item of b.items){
+   if(!view.isConnected)return;
    const old=h.index.items[item.key];
-   if(!old){el('p','新增 · '+item.name);continue}
-   if(!item.data){el('p',item.name+' · 归档时检查附件');continue}
+   if(!old){el('p','新增 · '+item.name,view);continue}
+   if(!item.data){el('p',item.name+' · 归档时检查附件',view);continue}
    const prev=(await api('get',{id:h.log[0][0],key:item.key})).data;
-   if(same(prev,item.data)){el('p','无变化 · '+item.name);continue}
-   el('h3',item.name);diff(prev,item.data);
+   if(same(prev,item.data)){el('p','无变化 · '+item.name,view);continue}
+   el('h3',item.name,view);diff(prev,item.data,view);
   }
  });
  btn('一键备份',async()=>{status('正在保存…');show(await api('backup',await prepare()))},foot,'go');
- const info=await api('diagnostics');
- if(token!==pageToken)return;
+ const previous=$('output').textContent,info=await api('diagnostics');
+ if(token!==pageToken||previous!==$('output').textContent)return;
  status((info.error||info.warning||'本地服务已连接')+(remoteConfigured?' · '+info.count+' 个待同步':' · 仅本地')+' · 可用 '+(info.free/1073741824).toFixed(1)+' GB'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():'')+(info.due?' · 计划 '+new Date(info.due).toLocaleTimeString():''));
 
 }
@@ -454,15 +475,18 @@ async function history(){
  if(!await storage(history))return;
  const token=pageToken,h=await api('history');if(token!==pageToken)return;reset();status(h.log.length+' 个历史提交');if(!h.log.length)el('p','还没有本地快照。请先到备份页创建第一份。');
  btn('仓库文件',library);
- const q=field('搜索日期、提交说明或收藏名');
+ const heading=el('div','',main,'tc-heading');el('h3','历史快照',heading);const matches=el('span',h.log.length+' 份',heading,'tc-count');
+ const q=field('搜索日期、提交号、说明或收藏名');
  const date=field('目标时间');date.type='datetime-local';
- const compare=el('select');el('option','与最新归档对比',compare).value='';
- const boxes=[];
+ const compare=el('select');compare.setAttribute('aria-label','对照快照');el('option','与最新归档对比',compare).value='';
+ const boxes=[],terms=[];
+ const empty=el('p','没有匹配的快照',main,'tc-help');empty.hidden=true;
+ q.oninput=()=>{const term=q.value.trim().toLowerCase();let n=0;boxes.forEach((box,i)=>{box.hidden=!terms[i].includes(term);if(!box.hidden)n++});matches.textContent=n+' 份';empty.hidden=!!n||!h.log.length};
  const brief=msg=>msg.replace(/(· \d+ 项) .+$/,'$1');
  for(const [id,when,msg] of h.log)el('option',new Date(when).toLocaleString()+' · '+brief(msg),compare).value=id;
  btn('定位日期',()=>{
   const i=h.log.findIndex(([,when])=>Date.parse(when)<=Date.parse(date.value));
-  if(i<0)throw Error('未找到更早的快照');const d=boxes[i];d.hidden=false;d.open=true;d.scrollIntoView();status('已定位 '+h.log[i][1]);
+  if(i<0)throw Error('未找到更早的快照');q.value='';q.oninput();const d=boxes[i];d.hidden=false;d.open=true;d.scrollIntoView();status('已定位 '+h.log[i][1]);
  });
  const undo=localStorage.getItem('tc-last-protection');
  if(undo)el('p','上次恢复前的配置 · '+undo.slice(0,8)+'。撤销只处理上次操作范围，不恢复聊天正文。',main,'tc-help');
@@ -475,10 +499,12 @@ async function history(){
   await restore(rows,combo,info.scope.full,info.scope.globals);
  });
  for(const [id,date,msg] of h.log){
-  const box=el('details'),title=el('summary',new Date(date).toLocaleString()+' · '+(h.index.stars[id]?'★ '+h.index.stars[id]+' · ':'')+brief(msg),box);
+  const box=el('details','',main,'tc-record'),title=el('summary','',box);
+  el('span',(h.index.stars[id]?'★ '+h.index.stars[id]+' · ':'')+brief(msg),title);
+  el('small',new Date(date).toLocaleString()+'  ·  '+id.slice(0,8),title);
   if(msg!==brief(msg))el('p',msg.slice(brief(msg).length).trim(),box);
   boxes.push(box);
-  q.addEventListener('input',()=>box.hidden=!(title.textContent+date+msg).includes(q.value));
+  terms.push((title.textContent+' '+date+' '+msg+' '+id).toLowerCase());
   const bar=el('div','',box,'bar');
   btn('收藏',async()=>{const label=prompt('收藏名，留空取消收藏',h.index.stars[id]||'');if(label!==null){await api('star',{id,label});await history()}},bar);
   btn('校验快照',async()=>{
@@ -558,20 +584,24 @@ async function readInput(f){
 }
 async function author(){
  if(!await storage(author))return;
- reset();el('h3','作者原版与个人修改');
- const token=pageToken,h=await api('history');if(token!==pageToken)return;const saved=el('select');el('option','选择已归档的原版，或下方上传 A',saved).value='';
+ reset();el('h3','合并作者更新');el('p','选好三个版本，逐项核对差异。缺少旧版时只能对比。',main,'tc-help');
+ const token=pageToken,h=await api('history');if(token!==pageToken)return;const saved=el('select');el('option','已归档的作者旧版',saved).value='';
  for(const [key,m] of Object.entries(h.index.items))if(key.startsWith('author/'))el('option',m.name,saved).value=key;
- const label=field('系列名，用于记住原版和关联');
+ saved.hidden=saved.options.length===1;saved.setAttribute('aria-label','已归档的作者旧版');
+ const label=field('系列名（可选，用于关联后续更新）');
  saved.onchange=()=>label.value=h.index.items[saved.value]?.name||'';
  const {files:catalog=[]}=await api('library');if(token!==pageToken)return;
  const picks=[];
  const stored=Object.entries(h.index.items).filter(([k])=>['merged','previous','base','author','preset','world','card','library','regex','saved-preset'].includes(kind(k)));
- const inputs=['A · 作者旧版，可批量归档','B · 个人当前版','C · 作者新版'].map((t,i)=>{el('p',t);
- const pick=el('select');picks.push(pick);pick.hidden=!catalog.length&&!stored.length;
- el('option','从仓库选择，或使用下方文件',pick).value='';
+ const inputs=['作者旧版','我的版本','作者新版'].map((t,i)=>{
+ const group=el('section','',main,'tc-section tc-source');
+ const header=el('h4','',group);el('span','ABC'[i],header,'tc-letter');el('span',t,header);
+ el('small',['共同原版，可批量归档','已修改的内容','准备更新的内容'][i],header);
+ const pick=el('select','',group);pick.setAttribute('aria-label',t);picks.push(pick);pick.hidden=!catalog.length&&!stored.length;
+ el('option','从仓库选择',pick).value='';
  for(const f of catalog)el('option',f.path,pick).value=f.path;
  for(const [key,m] of stored)el('option','本机 · '+m.name+' · '+key,pick).value=':'+key;
- const input=filePicker(['选择旧版','选择个人版','选择新版'][i],'.json,.png',i===0);
+ const input=filePicker(['选择旧版','选择个人版','选择新版'][i],'.json,.png',i===0,group);
  pick.onchange=()=>{if(pick.value){input.value='';input.onchange();if(!i)saved.value=''}};
  input.addEventListener('change',()=>{if(input.files.length){pick.value='';if(!i)saved.value=''}});
  return input});
@@ -589,7 +619,7 @@ async function author(){
   const {data}=await api('get',ref);
   return h.index.items[f.key].ext==='png'?{data,png:(await api('binary',ref)).base64}:{data};
  };
- btn('归档 A',async()=>{
+ btn('归档旧版',async()=>{
   const files=[...inputs[0].files];if(!files.length&&!chosen(0))throw Error('请先选原版');
   const items=[];
   if(chosen(0)){const name=label.value.trim()||chosen(0).path.split('/').pop();items.push({key:'author/'+name,name,...await getInput(0)})}
@@ -627,7 +657,7 @@ async function author(){
   const mk='mapping/'+name,prior=h.index.items[mk]?await read(mk):{};
   if(token!==pageToken)return;
   startReview(a,b,c,name,prior);
- });
+ },foot,'go');
  function startReview(a,b,c,name,prior,answers){
   const mk='mapping/'+name;
   const baseDigest=prior.baseDigest??h.index.items['author/'+name]?.digest??'';
@@ -778,7 +808,7 @@ async function author(){
 async function settings(){
  if(!await storage(settings))return;
  const token=pageToken,list=await api('list');if(token!==pageToken)return;reset();
- const updates=el('details');el('summary','版本与更新',updates);
+ const updates=el('details','',main,'tc-record');const versionInfo=el('summary','',updates);el('span','版本与更新',versionInfo);el('small','检查新版本或回退到上一版',versionInfo);
  el('p','只更新插件文件，不自动重启或刷新。检查更新会访问插件的公开 GitHub 仓库。',updates,'tc-help');
  const toolbar=el('div','',updates,'bar'),report=el('div','',updates);
  const inspect=async action=>{
@@ -803,7 +833,7 @@ async function settings(){
  btn('回退上一版',()=>inspect('rollback'),toolbar);
  el('h3','开场白折叠行数');const lines=el('select');for(const n of [3,4,5])el('option',String(n),lines);lines.value=localStorage.getItem('tc-lines')||'4';lines.onchange=()=>localStorage.setItem('tc-lines',lines.value);
  el('h3','配套美化归档');
- el('p','同时选择主题和脚本 JSON，可附加一份正则。只保存文件，不执行脚本。');
+ el('p','同时选择主题和脚本 JSON，可附加一份正则。只保存文件，不执行脚本。',main,'tc-help');
  const packName=field('组合名称'),files=filePicker('选择配套文件','.json',true);
  btn('保存组合',async()=>{
   const name=packName.value.trim();if(!name)throw Error('请填写组合名称');
@@ -829,6 +859,7 @@ async function settings(){
  }
  if(info.pendingCards)el('p','等待归档的角色卡 · '+info.pendingCards+' 张');
  if(info.failed?.length)el('p','读取失败，稍后重试 · '+info.failed.join('、'));
+ el('h3','自动备份');
  const auto=check('自动归档新卡、角色变更与已保存配置',info.enabled);
  const intercept=check('额外保护 · 覆盖或删除前备份',localStorage.getItem('tc-intercept-v1')==='yes');
  intercept.disabled=!auto.checked;
@@ -846,18 +877,30 @@ async function settings(){
   intercept.disabled=!auto.checked;
   if(auto.checked){await api('scan');dirty()}
  }catch(e){status(e.message)}};
- el('p','首次扫描只建立基准。服务端每分钟检查角色卡，已保存的配置由前端送入本地队列。停改 15 分钟归档，持续编辑约 60 分钟归档。');
+ el('p','首次扫描只建立基准。服务端每分钟检查角色卡，已保存的配置由前端送入本地队列。停改 15 分钟归档，持续编辑约 60 分钟归档。',main,'tc-help');
  el('h3','批量归档 · '+list.cards.length+' 张 · 约 '+((list.bytes||0)/1048576).toFixed(1)+' MB');
  const filter=field('搜索角色卡');const all=check('全选当前结果',false);
- const cards=list.cards.map(name=>[name,check(name,false)]);all.onchange=()=>cards.forEach(([,i])=>{if(!i.parentElement.hidden)i.checked=all.checked});
- filter.oninput=()=>{all.checked=false;for(const [name,i] of cards)i.parentElement.hidden=!name.toLowerCase().includes(filter.value.trim().toLowerCase())};
+ const cards=list.cards.map(name=>[name,check(name,false)]);
+ const updateCards=()=>{
+  const visible=cards.filter(([,i])=>!i.parentElement.hidden),checked=visible.filter(([,i])=>i.checked).length;
+  all.checked=!!checked&&visible.length===checked;all.indeterminate=checked>0&&!all.checked;all.disabled=!visible.length;
+  const total=cards.filter(([,i])=>i.checked).length;
+  archive.textContent=total?'归档所选 ('+total+')':'归档所选';
+  archive.title='包含搜索范围外已勾选的 '+(total-checked)+' 张角色卡';
+  hiddenCount.hidden=total===checked;hiddenCount.textContent=archive.title;
+ };
+ const hiddenCount=el('p','',main,'tc-help');
+ all.onchange=()=>{for(const [,i] of cards)if(!i.parentElement.hidden)i.checked=all.checked;updateCards()};
+ for(const [,i] of cards)i.onchange=updateCards;
+ filter.oninput=()=>{for(const [name,i] of cards)i.parentElement.hidden=!name.toLowerCase().includes(filter.value.trim().toLowerCase());updateCards()};
  if(remoteConfigured)btn('同步重试',async()=>show(await api('sync')));
- btn('归档所选',async()=>{const items=cards.filter(([,i])=>i.checked).map(([card])=>cardItem(card));if(!items.length)throw Error('请选择角色卡');for(let i=0;i<items.length;i+=20){status('归档 '+(i+1)+' / '+items.length);show(await api('backup',{items:items.slice(i,i+20),note:'批量归档'}))}});
+ const archive=btn('归档所选',async()=>{const chosen=cards.filter(([,i])=>i.checked),hidden=chosen.filter(([,i])=>i.parentElement.hidden).length;if(hidden&&!confirm('共选中 '+chosen.length+' 张角色卡，其中 '+hidden+' 张在搜索结果之外。一起归档吗？'))return;const items=chosen.map(([card])=>cardItem(card));if(!items.length)throw Error('请选择角色卡');for(let i=0;i<items.length;i+=20){status('归档 '+(i+1)+' / '+items.length);show(await api('backup',{items:items.slice(i,i+20),note:'批量归档'}))}});
+ filter.after(hiddenCount);updateCards();
 }
 const cardItem=card=>({card,key:'library/'+card,name:card.replace(/\.png$/i,'')});
 const pages={备份:backup,历史:history,合并:author,设置:settings};
 for(const [t,fn] of Object.entries(pages)){
- const b=btn(t,async()=>{for(const x of $('nav').children)x.classList.toggle('active',x===b);await navigate(fn)},$('nav'));
+ const b=btn(t,async()=>{for(const x of $('nav').children){x.classList.toggle('active',x===b);x.setAttribute('aria-pressed',String(x===b))}await navigate(fn)},$('nav'));
 }
 const launch=el('div','',document.querySelector('#extensionsMenu')||document.body,'list-group-item flex-container flexGap5 interactable');
 launch.setAttribute('role','button');launch.tabIndex=0;launch.title='打开时光胶囊';

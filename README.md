@@ -2,7 +2,7 @@
 
 SillyTavern 1.19.1 手机端预览版。配套前端扩展与 Node.js 服务端插件，使用独立私有 Git 工作区。参见 [产品设计](docs/PRD.md)。未在真实 Termux 设备上联调，请先用测试角色和测试私库验证。
 
-## 0.6.4 · 已安装用户更新
+## 0.6.5 · 已安装用户更新
 
 停止酒馆，在 Termux 运行以下命令，然后使用原启动脚本重启酒馆并刷新页面。
 
@@ -182,6 +182,16 @@ rollback=$(mktemp -d) && git archive a814317604956f9a75b74efc5e253bcf71115f1f | 
 rollback=$(mktemp -d) && git archive 138d5d346617d5b55f4055dde0d86e1a7e392ddb | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
 ~~~
 
+## 0.6.5 更新与回退
+
+手机界面分组显示预设、世界书作用范围、角色与人设、美化与脚本。历史支持按短提交号搜索，合并页分开标注作者旧版、个人版与新版。批量筛选时显示隐藏的已选角色数，重复查看差异不再堆叠。已用真实 SillyTavern 1.19.1 和本地模拟接口检查备份、快照校验、流式正文与推理、断线及重试。未使用真实中转或百宝库。
+
+回退到 0.6.4 时先停酒馆，在插件源码目录运行以下命令。只替换插件，保留数据仓库。
+
+~~~bash
+rollback=$(mktemp -d) && git archive 09a270bc387245326d69ba068ed694f1d1a9b170 | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
+~~~
+
 ## 手机离线试用
 
 停止酒馆，先确认 plugins 目录中只有信任的服务端插件。试用脚本会运行测试、复制插件，并在需要时备份 config.yaml 后打开 enableServerPlugins。该选项对整个酒馆生效。试用仍使用本机酒馆配置，只有 Git 历史独立。第一次只做只读查看和备份，不在常用卡上尝试恢复。
@@ -225,3 +235,28 @@ node connect.mjs owner/private-repo
 手机实机待验证。未实现跨设备自动解决 Git 分支冲突、全局资源跨窗口原子回滚、逐字编辑器、所有第三方扩展的注入发现。冲突或失败时核对保护记录。异名角色卡、主绑定世界书、角色自检和助手授权可能需要手工重绑。独立恢复某些外置书会新建并挂为附加书，原始卡内绑定仍保留。配套美化应用会更新全局配置，试用时先用测试环境。自动重试不会强推。
 
 停用时关闭自动归档，停止酒馆，将两个 time-capsule 安装目录移出插件目录，并按需恢复原配置。保留独立 Git 数据目录。
+
+## 开发回归测试
+
+在插件仓库根目录执行 `node --test test/capsule.test.mjs`。用临时 Git 仓库验证备份、恢复范围、合并、更新和离线队列。
+
+### 在隔离酒馆里测试
+
+以下命令只供开发使用。准备一份干净的 SillyTavern 1.19.1 源码（测试提交 `82b64a45c34facbc98ff4b9f33c067d3ccab6a17`），在酒馆源码目录执行 `npm ci --ignore-scripts --no-audit --no-fund`。在测试环境安装 Node.js 24、Git、Chrome 和 Playwright 1.62.1。回到插件仓库执行以下命令。
+
+~~~bash
+node test/live.cjs /path/to/clean/SillyTavern
+~~~
+
+脚本将干净源码和依赖复制到临时目录，跳过原数据、配置和第三方扩展。请预留临时磁盘空间。可用 TC_TEST_ROOT 指定已存在的临时父目录，用 TC_CHROME 指定 Chromium 可执行文件。每次创建新的 tc-live- 目录，保留测试日志、临时 Git 和四页截图供检查。脚本结束时关闭浏览器、酒馆和模拟服务。
+
+测试使用浏览器打开真实酒馆、初始化本地仓库、备份、校验和筛选。流式测试调用酒馆的 sendOpenAIRequest，经酒馆后端访问回环地址上的模拟模型，覆盖延迟首包、推理与正文、连接重置和下一次发送。断线用例预期出现一次 HTTP 502。生成事件单独模拟，用于检查自动归档的暂停与恢复。测试不覆盖第三方后台生成、真实中转、Android 温度或真实私库推送。
+
+### Docker 测试入口
+
+构建需要联网。运行期间只使用容器内回环地址，不挂载手机数据，不传入令牌，不映射端口。容器退出时移除临时测试数据。此入口尚未在 Docker 引擎上验证。
+
+~~~bash
+docker build -f test/Dockerfile -t tc-st-test .
+docker run --rm --network none --shm-size=1g tc-st-test
+~~~

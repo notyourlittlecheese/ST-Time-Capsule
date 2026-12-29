@@ -1,0 +1,15 @@
+**
+!extension/
+!extension/core.mjs
+!extension/index.js
+!extension/manifest.json
+!extension/plan.mjs
+!extension/style.css
+!server/
+!server/index.mjs
+!server/update.mjs
+!server/remote.mjs
+!test/
+!test/live.cjs
+!test/capsule.test.mjs
+!connect.mjs
