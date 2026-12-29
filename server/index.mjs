@@ -196,6 +196,29 @@ async function api(b,d){
   return {ready:present(),canInit,configured,folder:root===trial?'~/.st-capsule-trial':root===formal?'~/.st-time-capsule':root};
  }
  await ready();
+ if(b.op==='mergeDraft'){
+  const dir=path.join(root,'.git','tc-reviews');
+  if(b.action==='list'){
+   const names=await fs.readdir(dir).catch(e=>{if(e.code==='ENOENT')return [];throw e});
+   return {drafts:names.filter(n=>/^\d{13}-[a-f0-9]{12}\.json$/.test(n)).sort().reverse()};
+  }
+  if(b.action==='save'){
+   const v=b.value;
+   if(!v?.name||![v.a,v.b,v.c].every(x=>x?.data&&typeof x.data==='object'))throw Error('缺少三方底稿');
+   const raw=JSON.stringify(v);guard(raw);
+   for(const x of [v.a,v.b,v.c])if(x.png)cardData(Buffer.from(x.png,'base64'));
+   const id=Date.now()+'-'+hash(raw).slice(0,12)+'.json';
+   await save(path.join(dir,id),raw);
+   return {id};
+  }
+  if(typeof b.id!=='string'||!/^\d{13}-[a-f0-9]{12}\.json$/.test(b.id))throw Error('草稿编号无效');
+  const filename=path.join(dir,b.id);
+  if(b.action==='remove'){await fs.unlink(filename);return {removed:true}}
+  if(b.action!=='open')throw Error('未知草稿操作');
+  const raw=await fs.readFile(filename,'utf8');
+  if(hash(raw).slice(0,12)!==b.id.slice(14,26))throw Error('草稿校验失败');
+  return JSON.parse(raw);
+ }
  if(b.op==='library'||b.op==='resource'){
   const tree=await git('ls-tree','-r','-z','HEAD','--','presets','worldbooks','characters','styles','regex');
   const files=tree.split('\0').flatMap(row=>{

@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.13</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.3.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -577,6 +577,26 @@ async function author(){
   if(items.some(x=>h.index.items[x.key])&&!confirm('已有同名原版，保存为更新版本？'))return;
   show(await api('backup',{items,note:'导入作者原版'}));preview(items[0].data);
  });
+ const localDraft=async(action,fields={})=>api('mergeDraft',{action,...fields});
+ const resumeBox=el('details');el('summary','本机合并草稿',resumeBox);
+ const savedList=el('div','',resumeBox);
+ const listDrafts=async()=>{
+  const {drafts=[]}=await localDraft('list');savedList.replaceChildren();
+  if(!drafts.length)el('p','暂无草稿。核对冲突时可暂存，稍后继续。',savedList);
+  for(const id of drafts){
+   const when=new Date(Number(id.slice(0,13))).toLocaleString();
+   el('p',when,savedList);
+   const line=el('div','',savedList,'bar');
+   btn('继续核对',async()=>{
+    const draft=await localDraft('open',{id});
+    if(token!==pageToken)return;
+    if(!confirm('继续核对「'+draft.name+'」？将使用暂存时的三份文件，不会载入此后更新。'))return;
+    startReview(draft.a,draft.b,draft.c,draft.name,draft.prior,draft.answers);
+   },line,'go');
+   btn('删除草稿',async()=>{if(confirm('删除 '+when+' 的本机草稿？')){await localDraft('remove',{id});await listDrafts()}},line);
+  }
+ };
+ resumeBox.ontoggle=()=>{if(resumeBox.open)listDrafts().catch(e=>status(e.message))};
  btn('比较与合并',async()=>{
   if(inputs[0].files.length>1)throw Error('比较时请选择一个共同原版');
   let [a,b,c]=await Promise.all([0,1,2].map(getInput));if(!b||!c)throw Error('请提供个人版和作者新版');
@@ -584,6 +604,12 @@ async function author(){
   if(!a&&saved.value)a={data:await read(saved.value)};
   const name=label.value.trim()||inputs[0].files[0]?.name||chosen(0)?.path.split('/').pop()||inputs[1].files[0]?.name||chosen(1).path.split('/').pop();
   const mk='mapping/'+name,prior=h.index.items[mk]?await read(mk):{};
+  if(token!==pageToken)return;
+  startReview(a,b,c,name,prior);
+ });
+ function startReview(a,b,c,name,prior,answers){
+  const mk='mapping/'+name;
+  const baseDigest=prior.baseDigest??h.index.items['author/'+name]?.digest??'';
   reset();btn('返回',author);el('h3',name);
   if(!a){status('缺少共同原版 · 仅展示差异');preview(c.data);diff(b.data,c.data);return}
   const types=[a,b,c].map(v=>v.data.data?.name?'card':v.data.entries&&!Array.isArray(v.data)?'world':v.data.prompts?'preset':'other');
@@ -616,6 +642,13 @@ async function author(){
    for(const list of Object.values(links))if(list.some(k=>!Object.hasOwn(b.data.entries||{},k)))throw Error('请核对目标编号');
    reset();btn('返回',author);
    const conflicts=new Map(),groups={};
+   const draftBar=el('div','',main,'bar');
+   btn('暂存进度',async()=>{
+    const answers=Object.fromEntries([...conflicts].map(([p,x])=>[p,{mode:x.select.selectedIndex,value:x.edit.value,persist:x.persist.checked}]));
+    const {id}=await localDraft('save',{value:{name,a,b,c,prior:{links,keep:[...keep],baseDigest},answers}});
+    if(!id)throw Error('请升级服务端后再暂存');
+    status('已暂存至本机 · 合并 → 本机合并草稿可继续，不上传 GitHub');
+   },draftBar);
    el('h3','核对合并内容');
    el('p',name,main,'tc-series');
    const meter=el('div','',main,'tc-meter');
@@ -661,6 +694,8 @@ async function author(){
      shown.classList.toggle('tc-short',!expand.hidden);expand.textContent='展开全文';
      if(!manual)readable(value,shown);
     };
+    const answer=answers&&Object.hasOwn(answers,p)?answers[p]:null;
+    if(answer&&opts[answer.mode]){select.selectedIndex=answer.mode;edit.value=answer.value}
     refresh();
     const d=el('details','',card);el('summary','对照三个版本',d);
     el('p',p,d,'tc-help');
@@ -670,7 +705,7 @@ async function author(){
      else readable(v,pane);
     }
     if(plain){const raw=el('details','',d);el('summary','查看原始 JSON',raw);el('pre',JSON.stringify({old,mine,theirs},null,2),raw)}
-    const persist=check('后续优先保留我的修改',keep.has(p),card);
+    const persist=check('后续优先保留我的修改',answer?.persist??keep.has(p),card);
     conflicts.set(p,{select,edit,persist,editor,card,title});return mine;
    },links);
    if(!groups.text.n){
@@ -703,9 +738,11 @@ async function author(){
     const start=el('h3','预览 · 我的版本 → 合并稿',output);
     diff(b.data,merged,output);start.scrollIntoView({block:'start'});
    });
-   btn('下载草稿',()=>download(name+'-草稿.json',result()),main);
+   btn('下载草稿',()=>download(name+'-草稿.json',result()),draftBar);
    btn('确认归档',async()=>{
     const data=result();
+    const fresh=await api('history');
+    if((fresh.index.items['author/'+name]?.digest||'')!==baseDigest)throw Error('作者基准已更新，请先下载草稿，重新核对新版');
     if(!confirm('保存个人旧版、合并稿及关联，并将作者新版设为下次基准？不会改动酒馆。'))return;
     const r=await api('backup',{note:'合并作者更新 '+name,items:[
      {key:'base/'+name,name,...a},{key:'previous/'+name,name,...b},{key:'merged/'+name,name,data},
@@ -714,7 +751,8 @@ async function author(){
    },foot,'go');
   };
   btn('核对冲突',review);
- });
+  if(answers)review();
+ }
 }
 async function settings(){
  if(!await storage(settings))return;

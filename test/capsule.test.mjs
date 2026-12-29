@@ -256,3 +256,23 @@ test('整条冲突个人版缺失，直接编辑作者正文并保留参数',()=
  assert.equal(manualEditor('/entries/10/content','old',null,'new').read('正文'),'正文');
  assert.throws(()=>manualEditor('/extensions',{}, {},{}).read('null看了看'));
 });
+
+test('合并暂存可续接，不入 Git，拒绝异常路径、凭据和损坏草稿',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-reviews-'));
+ process.env.CAPSULE_DIR=dir;
+ const service=await import('../server/index.mjs?reviews');
+ let post;await service.init({post:(_,fn)=>post=fn});
+ const call=body=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories:{}},body:{op:'mergeDraft',...body}},{json:resolve,status(){return this}}));
+ await call({op:'initialize'});
+ const a={data:{entries:{}}},value={a,b:a,c:a,name:'test',answers:{text:{mode:2,value:'a\nb'}}};
+ const {id}=await call({action:'save',value});
+ assert.deepEqual((await call({action:'list'})).drafts,[id]);
+ assert.deepEqual(await call({action:'open',id}),value);
+ assert.equal(await command(dir,'status','--porcelain'),'');
+ assert.ok((await call({action:'open',id:'../index'})).error);
+ assert.ok((await call({action:'save',value:{...value,password:'mock'}})).error);
+ await fs.writeFile(path.join(dir,'.git','tc-reviews',id),'{}');
+ assert.ok((await call({action:'open',id})).error);
+ assert.ok((await call({action:'remove',id})).removed);
+ service.exit();
+});
