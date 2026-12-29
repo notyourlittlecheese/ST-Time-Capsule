@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.6.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.6.1</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();

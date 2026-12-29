@@ -15,17 +15,23 @@ async function request(url){
  if(!res.ok)throw Error('更新源响应 '+res.status+'，请稍后再试');
  return res;
 }
-async function latest(){
+export async function latest(installed,load=request){
  const api='https://api.github.com/repos/'+repo;
- const head=await (await request(api+'/commits/main')).json();
+ const head=await (await load(api+'/commits/main')).json();
  if(!/^[a-f0-9]{40}$/.test(head.sha))throw Error('无效更新版本');
- const tree=await (await request(api+'/git/trees/'+head.sha+'?recursive=1')).json();
- if(tree.truncated||tree.sha!==head.commit.tree.sha)throw Error('更新清单不完整');
+ const treeId=head.commit?.tree?.sha;
+ if(!/^[a-f0-9]{40}$/.test(treeId))throw Error('更新提交缺少文件树编号');
+ const tree=await (await load(api+'/git/trees/'+treeId+'?recursive=1')).json();
+ if(tree.truncated||!Array.isArray(tree.tree))throw Error('GitHub 返回的文件列表不完整');
+ if(tree.sha!==treeId)throw Error('更新文件树编号不匹配，已停止安装');
  const pack={};
  await Promise.all(files.map(async key=>{
   const row=tree.tree.find(r=>r.path===key);
   if(row?.type!=='blob'||row.mode!=='100644'||row.size>2000000)throw Error('安装清单变化，请使用终端更新');
-  const data=Buffer.from(await (await request('https://raw.githubusercontent.com/'+repo+'/'+head.sha+'/'+key)).arrayBuffer());
+  if(typeof installed?.[key]==='string'&&digest(Buffer.from(installed[key]))===row.sha){
+   pack[key]=installed[key];return;
+  }
+  const data=Buffer.from(await (await load('https://raw.githubusercontent.com/'+repo+'/'+head.sha+'/'+key)).arrayBuffer());
   if(digest(data)!==row.sha)throw Error('下载校验失败');
   pack[key]=data.toString('utf8');
  }));
@@ -59,11 +65,11 @@ export function updater(plugins=base,source=latest){
    if(undo){
     try{next={pack:JSON.parse(await fs.readFile(backup,'utf8')),summary:'回退到上次安装前的版本'}}
     catch{throw Error('尚无插件内更新的回退副本')}
-   }else next=await source();
+   }else next=await source(previous);
    if(!files.every(k=>typeof next.pack[k]==='string'&&next.pack[k].length))throw Error('文件不完整');
    const to=version(next.pack);
    if(!/^\d+\.\d+\.\d+$/.test(to))throw Error('版本号无效');
-   if(!undo&&to===version(previous))return {from:to,to,changed:[],summary:'已是当前版本'};
+
    const changed=files.filter(k=>previous[k]!==next.pack[k]);
    const restart=changed.some(k=>k.startsWith('server/'));
    const ticket=randomUUID();

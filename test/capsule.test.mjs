@@ -347,3 +347,27 @@ test('更新预检、票据失效、语法失败、前端回退、服务端重�
  await assert.rejects(apply(),/状态已变化/);
  assert.equal(await fs.readFile(sentinel,'utf8'),'untouched');
 });
+
+import {latest} from '../server/update.mjs';
+import {createHash as gitHash} from 'node:crypto';
+test('更新接口用树编号查询，按提交下载，未变文件不下载，异常清单拒绝',async()=>{
+ const commit='a'.repeat(40),treeId='b'.repeat(40);
+ const keys=['extension/core.mjs','extension/plan.mjs','extension/index.js','extension/style.css','extension/manifest.json','server/index.mjs','server/remote.mjs','server/update.mjs'];
+ const pack=Object.fromEntries(keys.map(k=>[k,'abc']));
+ const blob=gitHash('sha1').update('blob 3\0abc').digest('hex');
+ const tree={sha:treeId,truncated:false,tree:keys.map(path=>({path,type:'blob',mode:'100644',size:3,sha:blob}))};
+ let downloads=0;
+ const load=async url=>{
+  if(url.endsWith('/commits/main'))return {json:async()=>({sha:commit,commit:{tree:{sha:treeId},message:'test'}})};
+  if(url.includes('/git/trees/')){
+   assert.ok(url.endsWith('/git/trees/'+treeId+'?recursive=1'));
+   return {json:async()=>tree};
+  }
+  assert.ok(url.endsWith('/'+commit+'/server/update.mjs'));downloads++;
+  return {arrayBuffer:async()=>Buffer.from('abc')};
+ };
+ assert.deepEqual((await latest(pack,load)).pack,pack);assert.equal(downloads,0);
+ await latest({...pack,'server/update.mjs':'old'},load);assert.equal(downloads,1);
+ tree.sha=commit;await assert.rejects(latest(pack,load),/编号不匹配/);
+ tree.sha=treeId;tree.truncated=true;await assert.rejects(latest(pack,load),/不完整/);
+});
