@@ -67,26 +67,43 @@ async function ready(){
 const file=(key,ext='json')=>'capsule/objects/'+hash(key)+'.'+ext;
 const manifest='capsule/index.json';
 async function current(){return JSON.parse((await read(path.join(root,manifest)))?.toString()||'{"items":{},"stars":{},"folders":{}}')}
-async function sync(){
+async function sync(id){
  const slug=repoSlug;
  if(!slug)return false;
  const url=urlFor(slug);
  if(await git('remote','get-url','origin')!==url||await git('remote','get-url','--push','--all','origin')!==url)throw new Notice('远端地址不一致，已停止推送');
  const token=await credential(root);
  await verify(slug,token);
- await transfer(slug,token,['push','origin','HEAD:refs/heads/main'],root,'推送');
+ await transfer(slug,token,['push','origin',id+':refs/heads/main'],root,'推送');
  return true;
 }
 const stateFile=name=>path.join(root,'.git','tc-'+name+'.json');
 const state=async name=>JSON.parse((await read(stateFile(name)))?.toString()||'{}');
-async function publish(){
+export function retryPlan(previous,warning,now=Date.now()){
+ const failures=Math.min((Number(previous.failures)||0)+1,6);
+ return {failures,warning,next:now+Math.min(30,2**(failures-1))*60000};
+}
+export function dueRetry(s,now=Date.now()){
+ return s.retry===true&&s.failures>0&&s.next<=now;
+}
+async function publish(force=false){
  try{
-  if(await sync()){
-   const id=await git('rev-parse','HEAD');
-   await save(stateFile('sync'),json({id,time:Date.now()}));
+  const last=await state('sync');
+  if(!force&&last.retry&&last.next>Date.now())return {synced:false,warning:'已排队 · '+last.warning};
+  await ready();
+  const id=await git('rev-parse','HEAD');
+  if(await sync(id)){
+   await save(stateFile('sync'),json({id,time:Date.now(),retry:!!last.retry}));
    return {synced:true,url:'https://github.com/'+repoSlug+'/commit/'+id};
   }
- }catch(e){return {synced:false,warning:e instanceof Notice?e.message:'同步未完成，请检查本机仓库'}}
+ }catch(e){
+  const warning=e instanceof Notice?e.message:'同步未完成，请检查本机仓库';
+  try{
+   const last=await state('sync');
+   await save(stateFile('sync'),json({...last,...retryPlan(last,warning)}));
+  }catch{return {synced:false,warning:warning+' · 无法记录重试计划'}}
+  return {synced:false,warning};
+ }
  return {synced:false,warning:'尚未设置远端'};
 }
 async function commit(m,msg){
@@ -172,14 +189,17 @@ let liveDirs,timer;
 async function tick(){
  if(!liveDirs)return;
  const prefs=await state('prefs');
- if(!prefs.enabled)return;
+ if(!prefs.enabled){
+  if(repoSlug&&dueRetry(await state('sync')))await publish();
+  return;
+ }
  const draft=await state('draft');
  if(draft.due&&draft.due<=Date.now()){
   await snapshot(draft.body,liveDirs);await fs.unlink(stateFile('draft'));
  }
  await api({op:'scan'},liveDirs);
  const syncState=await state('sync');
- if(repoSlug&&syncState.id!==await git('rev-parse','HEAD'))await publish();
+ if(repoSlug&&dueRetry(syncState))await publish();
 }
 export function exit(){clearInterval(timer);timer=null;liveDirs=null}
 async function api(b,d){
@@ -256,9 +276,9 @@ async function api(b,d){
  if(b.op==='diagnostics'){
   const syncState=await state('sync'),prefs=await state('prefs'),draft=await state('draft');
   const st=await fs.statfs(root);
-  const count=syncState.id?await git('rev-list','--count',syncState.id+'..HEAD'):await git('rev-list','--count','HEAD','--',manifest);
+  const count=syncState.id?await git('rev-list','--count','--full-history','--no-merges',syncState.id+'..HEAD','--',manifest):await git('rev-list','--count','HEAD','--',manifest);
   const stamps=JSON.parse((await read(path.join(root,'.git','capsule-stamps.json')))?.toString()||'{}');
-  return {failed:Object.keys(stamps).filter(k=>stamps[k].failed),pendingCards:Object.values(stamps).filter(x=>x.due).length,count:Number(count),time:syncState.time,enabled:!!prefs.enabled,due:draft.due,free:st.bavail*st.bsize,error:lastError};
+  return {failed:Object.keys(stamps).filter(k=>stamps[k].failed),pendingCards:Object.values(stamps).filter(x=>x.due).length,count:Number(count),retry:!!syncState.retry,next:syncState.retry?syncState.next:null,warning:syncState.warning,time:syncState.time,enabled:!!prefs.enabled,due:draft.due,free:st.bavail*st.bsize,error:lastError};
  }
  if(b.op==='scan'){
   const cache=path.join(root,'.git','capsule-stamps.json');
@@ -289,7 +309,13 @@ async function api(b,d){
   if(draft.body){await snapshot(draft.body,d);await fs.unlink(stateFile('draft'))}
   return snapshot({items:b.items,binding:b.binding,note:b.note},d);
  }
- if(b.op==='sync')return publish();
+ if(b.op==='retryPolicy'){
+  if(!repoSlug)throw Error('未设置远端');
+  const s=await state('sync');
+  await save(stateFile('sync'),json({...s,retry:b.enabled===true}));
+  return {retry:b.enabled===true};
+ }
+ if(b.op==='sync')return publish(true);
  if(b.op==='list'){
   const cards=(await fs.readdir(d.characters)).filter(s=>s.endsWith('.png'));
   let bytes=0;for(const n of cards)bytes+=(await fs.lstat(path.join(d.characters,n))).size;

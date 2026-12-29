@@ -2,7 +2,7 @@
 
 SillyTavern 1.19.1 手机端预览版。配套前端扩展与 Node.js 服务端插件，使用独立私有 Git 工作区。参见 [产品设计](docs/PRD.md)。未在真实 Termux 设备上联调，请先用测试角色和测试私库验证。
 
-## 0.3.0 · 已安装用户更新
+## 0.4.0 · 已安装用户更新
 
 停止酒馆，在 Termux 运行以下命令，然后使用原启动脚本重启酒馆并刷新页面。
 
@@ -110,6 +110,16 @@ rollback=$(mktemp -d) && git archive 828685812fe0f7c97bb3f56adf05783a0d062bf0 | 
 
 ~~~bash
 rollback=$(mktemp -d) && git archive ed5cc07cf24523e84d956648f7878f9f90a98ef7 | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
+~~~
+
+## 0.4.0 更新与回退
+
+设置中可单独启用推送失败自动重试，默认关闭。已开启自动归档且依赖后台重试的用户请显式勾选新选项。推送失败原因与重试计划保存在本机，重新打开酒馆后接续，最多约每半小时一次，可随时手动重试。只重试有失败记录的推送，不会因首次接入而定时上传。已在临时仓库验证限频、开关、目标不一致拦截及重试记录，未实测手机断网恢复。
+
+回退到 0.3.0 时先停酒馆，在插件源码目录运行以下命令。只替换插件，保留数据仓库。
+
+~~~bash
+rollback=$(mktemp -d) && git archive 4b3a1b62c62d43cb16dd278c9b12d04c29f6d69d | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
 ~~~
 
 ## 手机离线试用

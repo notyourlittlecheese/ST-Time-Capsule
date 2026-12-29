@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.3.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.4.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -175,7 +175,7 @@ async function backup(){
  });
  btn('一键备份',async()=>{status('正在保存…');show(await api('backup',await prepare()))},foot,'go');
  const info=await api('diagnostics');
- status((info.error||'本地服务已连接')+(remoteConfigured?' · '+info.count+' 个待同步':' · 仅本地')+' · 可用 '+(info.free/1073741824).toFixed(1)+' GB'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():'')+(info.due?' · 计划 '+new Date(info.due).toLocaleTimeString():''));
+ status((info.error||info.warning||'本地服务已连接')+(remoteConfigured?' · '+info.count+' 个待同步':' · 仅本地')+' · 可用 '+(info.free/1073741824).toFixed(1)+' GB'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():'')+(info.due?' · 计划 '+new Date(info.due).toLocaleTimeString():''));
 
 }
 function download(name,data){
@@ -767,6 +767,21 @@ async function settings(){
   show(await api('backup',{items:[{key:'style-pack/'+name,name,data}],note:'归档配套美化'}));
  },main);
  const info=await api('diagnostics');
+ if(remoteConfigured){
+  el('h3','GitHub 同步');
+  el('p',info.count+' 个待同步'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():''));
+  if(info.warning)el('p',info.warning);
+  const retry=check('推送失败后自动重试',info.retry);
+  retry.onchange=async()=>{
+   try{
+    const r=await api('retryPolicy',{enabled:retry.checked});
+    retry.checked=r.retry;
+    status(r.retry?'已开启自动重试':'已关闭后台重试，仍可手动同步');
+   }catch(e){retry.checked=!retry.checked;status(e.message)}
+  };
+  el('p','仅在酒馆服务运行时重试失败的推送。间隔逐步增加至 30 分钟，不会强推。',main,'tc-help');
+  if(info.next)el('p','预计重试 · '+new Date(info.next).toLocaleString());
+ }
  if(info.pendingCards)el('p','等待归档的角色卡 · '+info.pendingCards+' 张');
  if(info.failed?.length)el('p','读取失败，稍后重试 · '+info.failed.join('、'));
  const auto=check('自动归档新卡、角色变更与已保存配置',info.enabled);
@@ -807,6 +822,7 @@ async function stage(){
  if(restoring||localStorage.getItem(config)!=='yes')return;
  const context=JSON.stringify([role()?.avatar,user_avatar]);
  const items=await collect(choices().filter(x=>!x.optional||x.avatar||x.world));
+ if(restoring||context!==JSON.stringify([role()?.avatar,user_avatar]))return;
  await api('draft',{body:{items,context,note:'自动保存配置'}});
 }
 function dirty(){

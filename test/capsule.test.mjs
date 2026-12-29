@@ -276,3 +276,30 @@ test('合并暂存可续接，不入 Git，拒绝异常路径、凭据和损坏�
  assert.ok((await call({action:'remove',id})).removed);
  service.exit();
 });
+
+test('离线推送重试限频、授权开关、手动重试与重启保留',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-retry-'));
+ process.env.CAPSULE_DIR=dir;process.env.CAPSULE_REPO='demo/test';
+ await command(dir,'init','-b','main');
+ await command(dir,'-c','user.name=demo','-c','user.email=demo@localhost','commit','--allow-empty','-m','initial');
+ await command(dir,'remote','add','origin','https://example.invalid/demo.git');
+ const svc=await import('../server/index.mjs?retry');
+ delete process.env.CAPSULE_REPO;
+ let s={retry:true};
+ assert.equal(svc.dueRetry(s),false);
+ for(const mins of [1,2,4,8,16,30,30]){
+  s={...s,...svc.retryPlan(s,'offline',100)};
+  assert.equal(s.next,100+mins*60000);assert.equal(svc.dueRetry(s,s.next-1),false);
+  assert.ok(svc.dueRetry(s,s.next));assert.ok(!svc.dueRetry({...s,retry:false},s.next));
+ }
+ let post;await svc.init({post:(_,fn)=>post=fn});
+ const call=(op,enabled)=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories:{}},body:{op,enabled}},{json:resolve,status(){return this}}));
+ await call('retryPolicy',true);
+ assert.match((await call('sync')).warning,/远端地址/);
+ const first=await call('diagnostics');assert.ok(first.next>Date.now());
+ await call('sync');assert.ok((await call('diagnostics')).next>first.next);
+ const onDisk=JSON.parse(await fs.readFile(path.join(dir,'.git','tc-sync.json')));
+ assert.ok(onDisk.retry);assert.equal(onDisk.failures,2);
+ await call('retryPolicy',false);assert.equal((await call('diagnostics')).next,null);
+ svc.exit();
+});
