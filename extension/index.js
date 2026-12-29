@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.5.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.6.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -774,6 +774,29 @@ async function author(){
 async function settings(){
  if(!await storage(settings))return;
  const token=pageToken,list=await api('list');if(token!==pageToken)return;reset();
+ const updates=el('details');el('summary','版本与更新',updates);
+ el('p','只更新插件文件，不自动重启或刷新。检查更新会访问插件的公开 GitHub 仓库。',updates,'tc-help');
+ const toolbar=el('div','',updates,'bar'),report=el('div','',updates);
+ const inspect=async action=>{
+  report.replaceChildren();status('检查插件文件…');
+  const v=await api('update',{action});
+  if(!report.isConnected)return;
+  if(!v.changed.length){status('已是当前版本 · '+v.to);return}
+  el('strong',v.from+' → '+v.to,report);el('p',v.summary,report);
+  const note=v.restart?'下次重启酒馆并刷新页面后生效':'下次刷新页面后生效';
+  el('p',note+'。请等聊天保存后再操作。',report);
+  const details=el('details','',report);el('summary',v.changed.length+' 个文件有变化',details);
+  el('pre',v.changed.join('\n'),details);
+  const apply=btn(action==='rollback'?'确认回退':'安装更新',async()=>{
+   checkChat();
+   if(!confirm('安装时光胶囊 '+v.to+'？仅在信任插件来源时继续。'+note+'。'))return;
+   const result=await api('update',{action:'apply',ticket:v.ticket});
+   apply.remove();status('已写入 '+result.version+' · '+note+'，可以稍后操作');
+  },report,'go');
+  status('已检查，等待确认');
+ };
+ btn('检查更新',()=>inspect('check'),toolbar);
+ btn('回退上一版',()=>inspect('rollback'),toolbar);
  el('h3','开场白折叠行数');const lines=el('select');for(const n of [3,4,5])el('option',String(n),lines);lines.value=localStorage.getItem('tc-lines')||'4';lines.onchange=()=>localStorage.setItem('tc-lines',lines.value);
  el('h3','配套美化归档');
  el('p','同时选择主题和脚本 JSON，可附加一份正则。只保存文件，不执行脚本。');

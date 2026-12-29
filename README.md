@@ -2,7 +2,7 @@
 
 SillyTavern 1.19.1 手机端预览版。配套前端扩展与 Node.js 服务端插件，使用独立私有 Git 工作区。参见 [产品设计](docs/PRD.md)。未在真实 Termux 设备上联调，请先用测试角色和测试私库验证。
 
-## 0.5.0 · 已安装用户更新
+## 0.6.0 · 已安装用户更新
 
 停止酒馆，在 Termux 运行以下命令，然后使用原启动脚本重启酒馆并刷新页面。
 
@@ -130,6 +130,16 @@ rollback=$(mktemp -d) && git archive 4b3a1b62c62d43cb16dd278c9b12d04c29f6d69d | 
 
 ~~~bash
 rollback=$(mktemp -d) && git archive bdbb0a93fad0f8d36feb21e4c2274cc9934aca44 | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
+~~~
+
+## 0.6.0 更新与回退
+
+设置 → 版本与更新，可手动检查公开 main 的最新提交、预览文件变化、安装或回退一次。首次请用终端安装 0.6.0。插件内更新只替换固定插件文件，不修改源码克隆、数据仓库或聊天。更新前检查文件和 JS 语法，保留上次安装时的代码。不会自动刷新。服务端变化需在空闲时手动重启。依赖 GitHub API 与 raw.githubusercontent.com 可访问，固定清单改变时请改用终端。信任来源后才确认安装。模拟安装和回退已验证，未在 Termux 实测。
+
+回退到 0.5.0 时先停酒馆，在插件源码目录运行以下命令。只替换插件，保留数据仓库。
+
+~~~bash
+rollback=$(mktemp -d) && git archive 4f1bb1bb58ec5ba03211a981aea1e3aa389bf8c3 | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
 ~~~
 
 ## 手机离线试用

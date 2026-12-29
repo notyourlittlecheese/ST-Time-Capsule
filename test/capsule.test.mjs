@@ -313,3 +313,37 @@ test('聊天生成、编辑与待发草稿阻止恢复，提示角色及窗口�
  assert.equal(restoreNotice(new Set(['preset']),false),'');
  assert.match(restoreNotice(new Set(['card','user']),true),/最近聊天[\s\S]+人设[\s\S]+世界书/);
 });
+
+import {updater} from '../server/update.mjs';
+test('更新预检、票据失效、语法失败、前端回退、服务端重启与聊天隔离',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-update-'));
+ const plugins=path.join(dir,'plugins'),back=path.join(plugins,'time-capsule'),front=path.join(dir,'public/scripts/extensions/third-party/time-capsule');
+ const original={};
+ for(const [folder,dest,files] of [['extension',front,['index.js','core.mjs','plan.mjs','manifest.json','style.css']],['server',back,['index.mjs','remote.mjs','update.mjs']]]){
+  await fs.mkdir(dest,{recursive:true});
+  for(const key of files){
+   const data=key==='manifest.json'?'{"version":"1.0.0"}':'// test';
+   original[folder+'/'+key]=data;
+   await fs.writeFile(path.join(dest,key),data);
+  }
+ }
+ const sentinel=path.join(dir,'messages.jsonl');await fs.writeFile(sentinel,'untouched');
+ const pack={...original,'extension/manifest.json':'{"version":"1.0.1"}','extension/index.js':'bad('};
+ const update=updater(plugins,async()=>({pack:structuredClone(pack)}));
+ await assert.rejects(update({action:'rollback'}),/副本/);
+ let check=await update({action:'check'});
+ await assert.rejects(update({action:'apply',ticket:'bad'}),/重新检查/);
+ const apply=()=>update({action:'apply',ticket:check.ticket});
+ await assert.rejects(apply(),/代码检查/);
+ assert.equal(await fs.readFile(path.join(front,'index.js'),'utf8'),'// test');
+ pack['extension/index.js']='export const demo=1';
+ check=await update({action:'check'});assert.equal(check.restart,false);
+ assert.equal((await apply()).version,'1.0.1');
+ await assert.rejects(apply(),/重新检查/);
+ check=await update({action:'rollback'});assert.equal((await apply()).version,'1.0.0');
+ pack['server/index.mjs']='export const demo=2';
+ check=await update({action:'check'});assert.equal(check.restart,true);
+ await fs.writeFile(path.join(front,'style.css'),'changed');
+ await assert.rejects(apply(),/状态已变化/);
+ assert.equal(await fs.readFile(sentinel,'utf8'),'untouched');
+});

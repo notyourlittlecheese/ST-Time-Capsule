@@ -6,6 +6,8 @@ import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
 import {verify,credential,transfer,urlFor,Notice} from './remote.mjs';
+import {updater} from './update.mjs';
+const update=updater();
 const run=promisify(execFile);
 export const info={id:'time-capsule',name:'时光胶囊',description:'Private local Git snapshots'};
 const trial=path.join(homedir(),'.st-capsule-trial');
@@ -203,6 +205,7 @@ async function tick(){
 }
 export function exit(){clearInterval(timer);timer=null;liveDirs=null}
 async function api(b,d){
+ if(b.op==='update')return update(b);
  if(b.op==='storage'||b.op==='initialize'){
   const configured=!!repoSlug;
   const present=()=>existsSync(path.join(root,'.git','HEAD'));
