@@ -12,6 +12,6 @@ node --check "$back/index.mjs"
 node --input-type=module - "$st/config.yaml" <<'NODE'
 import fs from 'node:fs';
 const enabled=/^enableServerPlugins:[ \t]*true\b/m.test(fs.readFileSync(process.argv[2],'utf8'));
-console.log('时光胶囊 0.4.0 · 前端与服务端已复制');
+console.log('时光胶囊 0.5.0 · 前端与服务端已复制');
 console.log(enabled?'服务端插件开关已开启。请完全停止并重新启动酒馆，刷新浏览器。':'当前配置未检测到 enableServerPlugins: true。请检查酒馆实际使用的 config.yaml。');
 NODE

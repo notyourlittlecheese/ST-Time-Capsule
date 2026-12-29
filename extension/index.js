@@ -1,7 +1,7 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
 import {getThemeObject} from '../../../power-user.js';
 import {saveSettings} from '../../../../script.js';
-import {manualEditor,conflictInfo,undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
+import {chatGuard,restoreNotice,manualEditor,conflictInfo,undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
 import {selected_world_info,world_info,updateWorldInfoSettings,getWorldInfoSettings} from '../../../world-info.js';
 import {user_avatar,setUserAvatar,getUserAvatars} from '../../../personas.js';
 import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} from './core.mjs';
@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.4.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.5.0</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -243,7 +243,18 @@ function diff(a,b,parent=main){
  for(const x of d){const box=el('details','',parent);el('summary',x.path,box);el('strong','修改前',box);readable(x.old,box,'old');el('strong','修改后',box);readable(x.value,box,'new')}
 }
 
+function checkChat(){
+ const c=ctx();
+ const visible=s=>[...document.querySelectorAll(s)].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
+ const reason=chatGuard({
+  generating:c.isGenerating===true||c.is_send_press===true||c.streamingProcessor?.isFinished===false||visible('#mes_stop'),
+  editing:visible('#chat .edit_textarea, #chat textarea.mes_edit_textarea'),
+  draft:!!document.querySelector('#send_textarea')?.value?.length
+ });
+ if(reason)throw Error(reason);
+}
 async function applyRows(rows,combo,full){
+ checkChat();
  const c=ctx(),pm=c.getPresetManager(),e=c.extensionSettings,u=c.powerUserSettings;
  const worlds=new Map(),byKind=k=>rows.filter(x=>kind(x.key)===k);
  for(const {key,name,data} of byKind('preset')){
@@ -306,7 +317,7 @@ async function applyRows(rows,combo,full){
  if(card){
   const {name}=await api('materialize',{id:card.id,key:card.key});
   if(role()?.avatar!==name){
-   await c.getCharacters();const i=ctx().characters.findIndex(x=>x.avatar===name);
+   await c.getCharacters();checkChat();const i=ctx().characters.findIndex(x=>x.avatar===name);
    if(i<0)throw Error('角色未加载');await ctx().selectCharacterById(i);
    if(role()?.avatar!==name)throw Error('未成功切换角色');
   }
@@ -322,7 +333,7 @@ async function applyRows(rows,combo,full){
   if(u.personas[target]&&(u.personas[target]!==v.name||!same(pick(u.persona_descriptions[target],Object.keys(descriptor)),descriptor)))throw Error('目标人设已修改，未覆盖');
   if(!u.personas[target]){u.personas[target]=v.name;u.persona_descriptions[target]={...descriptor,connections:[]}}
   await getUserAvatars(false);
-  await setUserAvatar(target);if(user_avatar!==target)throw Error('人设切换失败');
+  checkChat();await setUserAvatar(target);if(user_avatar!==target)throw Error('人设切换失败');
   if(combo?.locked||ctx().chatMetadata.persona){ctx().chatMetadata.persona=target;await ctx().saveMetadata()}
  }
  for(const w of byKind('world')){
@@ -345,6 +356,7 @@ async function applyRows(rows,combo,full){
 
 }
 async function restore(rows,combo={},full=false,resetGlobals=full){
+ checkChat();
  if(restoring)throw Error('已有恢复正在进行');
  const startIdentity=identity();
  if(!rows.length&&!resetGlobals)throw Error('请先选择恢复项目');
@@ -365,14 +377,17 @@ async function restore(rows,combo={},full=false,resetGlobals=full){
  if(rows.some(r=>kind(r.key)==='world'&&r.scopes?.includes('role'))&&!ids.has('card')&&combo?.role!==role()?.avatar)throw Error('请切换到原角色或联选角色卡');
 
  if(resetGlobals&&!full&&!confirm('撤销会重置全局世界书挂载顺序，之后手动调整的挂载也会被替换。继续吗？'))return;
- if(!confirm('恢复 '+text+'？\n先保护当前配置，找不到相同版本时会新建。'+missing+(risk?'\n包含脚本、正则或样式，请先确认来源可信。':'')+'\n请先保存编辑器草稿，操作中不要切换聊天。'))return;
+ const impact=restoreNotice(ids,rows.some(r=>r.scopes?.includes('window')));
+ if(!confirm('恢复 '+text+'？'+(impact?'\n'+impact:'')+'\n先保护当前配置，找不到相同版本时会新建。'+missing+(risk?'\n包含脚本、正则或样式，请先确认来源可信。':'')+'\n请先保存编辑器草稿，操作中不要切换聊天。'))return;
  const original=identity();
  if(original!==startIdentity||restoring)throw Error('窗口或恢复状态已变化，请重试');
  restoring=true;clearTimeout(staging);
  try{
   const before=await collect(choices()),protection=await api('backup',{items:before,note:'恢复前保护'});
+  if(!/^[0-9a-f]{40}$/.test(protection.id||''))throw Error('未取得保护版本，已停止恢复');
   if(!protection.synced&&!confirm('仅有本地保护版本 '+protection.id.slice(0,8)+'，仍离线继续？'))return;
   if(original!==identity())throw Error('窗口已改变，未执行恢复');
+  checkChat();
   const rememberUndo=()=>localStorage.setItem('tc-undo-v2',JSON.stringify({id:protection.id,scope,context:identity()}));
   rememberUndo();
   localStorage.setItem('tc-last-protection',protection.id);
@@ -380,7 +395,8 @@ async function restore(rows,combo={},full=false,resetGlobals=full){
    await applyRows(rows,combo,resetGlobals);
    rememberUndo();
    const after=await api('backup',{items:await collect(choices()),note:'恢复 '+text});
-   show(after);status($('output').textContent+' · 刷新页面加载扩展与美化。历史页可撤销。');
+   const reload=['theme','scripts','regex'].some(k=>ids.has(k));
+   show(after);status($('output').textContent+(reload?' · 美化或脚本若未生效，可在聊天保存后刷新。':'')+' · 历史页可撤销');
   }catch(err){
    let result='请从历史中手动恢复';
    if(original===identity()){
@@ -445,6 +461,7 @@ async function history(){
   if(i<0)throw Error('未找到更早的快照');const d=boxes[i];d.hidden=false;d.open=true;d.scrollIntoView();status('已定位 '+h.log[i][1]);
  });
  const undo=localStorage.getItem('tc-last-protection');
+ if(undo)el('p','上次恢复前的配置 · '+undo.slice(0,8)+'。撤销只处理上次操作范围，不恢复聊天正文。',main,'tc-help');
  if(undo)btn('撤销恢复',async()=>{
   const info=JSON.parse(localStorage.getItem('tc-undo-v2')||'null');
   if(info?.id!==undo)throw Error('旧版保护记录缺少操作范围，请从历史手动选择 '+undo.slice(0,8));

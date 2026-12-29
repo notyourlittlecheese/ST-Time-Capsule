@@ -187,3 +187,17 @@ export function conflictInfo(path,...sources){
  root==='拆分'?'拆分条目 '+parts[1]:fields[last]||fields[root]||last||'完整文件';
  return {group,title};
 }
+
+export function chatGuard({generating,editing,draft}){
+ if(generating)return '消息正在生成，请等回复结束后再恢复';
+ if(editing)return '正在编辑聊天消息，请完成编辑后再恢复';
+ if(draft)return '输入框中有未发送的内容，请先妥善保存再恢复';
+ return '';
+}
+export function restoreNotice(types,windowBook){
+ const notes=[];
+ if(types.has('card'))notes.push('可能打开另一张卡及其最近聊天。');
+ if(types.has('user'))notes.push('将切换当前人设，可能更新当前聊天的人设锁定。');
+ if(windowBook)notes.push('将更新当前聊天绑定的世界书。');
+ return notes.join('\n');
+}

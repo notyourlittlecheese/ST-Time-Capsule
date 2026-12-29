@@ -303,3 +303,13 @@ test('离线推送重试限频、授权开关、手动重试与重启保留',asy
  await call('retryPolicy',false);assert.equal((await call('diagnostics')).next,null);
  svc.exit();
 });
+
+import {chatGuard,restoreNotice} from '../extension/plan.mjs';
+test('聊天生成、编辑与待发草稿阻止恢复，提示角色及窗口影响',()=>{
+ assert.equal(chatGuard({}),'');
+ assert.match(chatGuard({generating:true}),/生成/);
+ assert.match(chatGuard({draft:true}),/未发送/);
+ assert.match(chatGuard({editing:true}),/编辑/);
+ assert.equal(restoreNotice(new Set(['preset']),false),'');
+ assert.match(restoreNotice(new Set(['card','user']),true),/最近聊天[\s\S]+人设[\s\S]+世界书/);
+});
