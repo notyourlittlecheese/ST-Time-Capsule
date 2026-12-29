@@ -1,5 +1,6 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
 import {getThemeObject} from '../../../power-user.js';
+import * as host from '../../../../script.js';
 import {saveSettings} from '../../../../script.js';
 import {chatGuard,restoreNotice,manualEditor,conflictInfo,undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
 import {selected_world_info,world_info,updateWorldInfoSettings,getWorldInfoSettings} from '../../../world-info.js';
@@ -24,7 +25,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.6.3</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.6.4</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -138,10 +139,13 @@ async function backup(){
  for(const [,i] of selected)i.addEventListener('change',updateScope);updateScope();
  const folders=field('角色目录，多选用中文逗号分隔',role()?.name||'');if(!role())folders.style.setProperty('display','none','important');
  const note=field('写下这次为什么修改（可选）');
- const list=await api('list');if(id!==identity()||!folders.isConnected)return;
+ const token=pageToken,list=await api('list',{indexOnly:true});
+ if(token!==pageToken||!folders.isConnected)return;
+ if(id!==identity())throw Error('当前窗口已变化，请重新打开备份页');
  const card=role()?.avatar;
  const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
  if(card&&globalThis.crypto?.subtle)folders.value=list.index.folders[await hash(card)]?.join('，')||folders.value;
+ if(token!==pageToken||!folders.isConnected)return;
  const directories=[...new Set(Object.keys(list.index.items).filter(k=>k.startsWith('folder/')).map(k=>decodeURIComponent(k.split('/')[1])))];
  if(card){
   const box=el('details');el('summary','已有目录与重命名',box);
@@ -175,6 +179,7 @@ async function backup(){
  });
  btn('一键备份',async()=>{status('正在保存…');show(await api('backup',await prepare()))},foot,'go');
  const info=await api('diagnostics');
+ if(token!==pageToken)return;
  status((info.error||info.warning||'本地服务已连接')+(remoteConfigured?' · '+info.count+' 个待同步':' · 仅本地')+' · 可用 '+(info.free/1073741824).toFixed(1)+' GB'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():'')+(info.due?' · 计划 '+new Date(info.due).toLocaleTimeString():''));
 
 }
@@ -244,10 +249,9 @@ function diff(a,b,parent=main){
 }
 
 function checkChat(){
- const c=ctx();
  const visible=s=>[...document.querySelectorAll(s)].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
  const reason=chatGuard({
-  generating:c.isGenerating===true||c.is_send_press===true||c.streamingProcessor?.isFinished===false||visible('#mes_stop'),
+  generating:busyGenerating(),
   editing:visible('#chat .edit_textarea, #chat textarea.mes_edit_textarea'),
   draft:!!document.querySelector('#send_textarea')?.value?.length
  });
@@ -807,6 +811,7 @@ async function settings(){
   show(await api('backup',{items:[{key:'style-pack/'+name,name,data}],note:'归档配套美化'}));
  },main);
  const info=await api('diagnostics');
+ if(token!==pageToken)return;
  if(remoteConfigured){
   el('h3','GitHub 同步');
   el('p',info.count+' 个待同步'+(info.time?' · 上次同步 '+new Date(info.time).toLocaleString():''));
@@ -829,12 +834,15 @@ async function settings(){
  intercept.disabled=!auto.checked;
  intercept.onchange=()=>{
   localStorage.setItem('tc-intercept-v1',intercept.checked?'yes':'no');
-  status('额外保护开关下次打开页面生效，聊天时无需刷新');
+  status(intercept.checked?'下次打开页面生效，聊天时无需刷新':'已停止拦截后续操作');
  };
  el('p','默认不接管网络请求。额外保护会包装浏览器 fetch，和后台生成扩展共用时建议关闭。关闭后仍按分钟扫描新卡，覆盖或删除前请手动备份。',main,'tc-help');
  auto.onchange=async()=>{try{
   if(!auto.checked&&!confirm('关闭时会先保存并尝试同步排队中的配置，继续吗？')){auto.checked=true;return}
-  await api('auto',{enabled:auto.checked});localStorage.setItem(config,auto.checked?'yes':'no');
+  const enabled=auto.checked;auto.disabled=true;
+  try{await api('auto',{enabled});localStorage.setItem(config,enabled?'yes':'no')}
+  catch(e){auto.checked=!enabled;throw e}
+  finally{auto.disabled=false}
   intercept.disabled=!auto.checked;
   if(auto.checked){await api('scan');dirty()}
  }catch(e){status(e.message)}};
@@ -865,14 +873,21 @@ if(settingsHost){
  open.id='tc-settings-launch';open.style.cssText='display:flex;align-items:center;justify-content:center;white-space:nowrap;width:100%;min-height:42px;margin:6px 0';
 }
 if(launch.parentElement===document.body)launch.style.cssText='position:fixed;right:12px;bottom:64px;z-index:1001';
-let staging,restoring=false,collecting=false,generating=false;
+let staging,restoring=false,collecting=false,startingUntil=0;
 function busyGenerating(){
- const c=ctx(),stop=document.querySelector('#mes_stop');
- return generating||c.isGenerating===true||c.is_send_press===true||c.streamingProcessor?.isFinished===false||!!(stop?.getClientRects().length&&getComputedStyle(stop).visibility!=='hidden');
+ const c=ctx(),stop=document.querySelector('#mes_stop'),stream=c.streamingProcessor;
+ // 1.19.1 can emit STARTED for a slash command without ever showing the stop button or emitting ENDED.
+ return Date.now()<startingUntil||host.isGenerating?.()===true||c.isGenerating===true||c.is_send_press===true||
+  (stream?.isFinished===false&&!stream.isStopped&&!stream.abortController?.signal?.aborted)||
+  !!(stop?.getClientRects().length&&getComputedStyle(stop).visibility!=='hidden');
 }
 for(const [name,on] of [['GENERATION_STARTED',true],['GENERATION_ENDED',false],['GENERATION_STOPPED',false]]){
  const event=ctx().eventTypes[name];
- if(event)ctx().eventSource.on(event,(_type,_options,dryRun)=>{if(!dryRun)generating=on});
+ if(event)ctx().eventSource.on(event,(_type,_options,dryRun)=>{
+  if(dryRun)return;
+  startingUntil=on?Date.now()+5000:0;
+  if(!on&&staging&&!busyGenerating())dirty();
+ });
 }
 async function stage(){
  if(restoring||localStorage.getItem(config)!=='yes')return;
@@ -888,7 +903,8 @@ async function stage(){
 }
 function dirty(delay){
  if(restoring||localStorage.getItem(config)!=='yes')return;
- clearTimeout(staging);staging=setTimeout(()=>stage().catch(e=>status(e.message)),delay===15000?15000:2500);
+ clearTimeout(staging);
+ staging=setTimeout(()=>{staging=null;stage().catch(e=>status(e.message))},delay===15000?15000:2500);
 }
 for(const name of ['WORLDINFO_UPDATED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTER','WORLDINFO_SETTINGS_UPDATED','PERSONA_CHANGED','SETTINGS_UPDATED','CHARACTER_EDITED']){
  const event=ctx().eventTypes[name];if(event)ctx().eventSource.on(event,dirty);
@@ -907,7 +923,7 @@ async function flushImports(){
  catch(e){status('导入后归档失败 · '+e.message);window.toastr?.warning('时光胶囊未完成归档，请手动检查')}
 }
 window.fetch=function(input,options){
- if(restoring||localStorage.getItem(config)!=='yes'||typeof input!=='string'||options?.method?.toUpperCase()!=='POST')return nativeFetch(input,options);
+ if(restoring||localStorage.getItem(config)!=='yes'||localStorage.getItem('tc-intercept-v1')!=='yes'||typeof input!=='string'||options?.method?.toUpperCase()!=='POST')return nativeFetch(input,options);
  const url=new URL(input,location.href),route=url.pathname;
  if(url.origin!==location.origin||!['/api/characters/import','/api/characters/delete','/api/worldinfo/delete','/api/presets/delete','/api/presets/save'].includes(route))return nativeFetch(input,options);
  return protect(input,options,route);

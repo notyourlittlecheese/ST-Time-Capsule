@@ -131,7 +131,7 @@ async function local(dir,name){
  const p=path.join(dir,name);if(!(await fs.lstat(p)).isFile())throw Error('资源不可用');
  return fs.readFile(p);
 }
-export async function snapshot(body,dirs={}){
+export async function snapshot(body,dirs={},scanned=new Map()){
  const m=await current(),pending=[],names=[];
 
  if(body.binding){
@@ -146,7 +146,11 @@ export async function snapshot(body,dirs={}){
  for(const x of body.items||[]){
   if(typeof x.key!=='string'||!x.key.includes('/')||x.key.length>600||typeof x.name!=='string')throw Error('项目无效');
   let data=x.data,bin,ext;
-  if(x.card){bin=await local(dirs.characters,x.card);data=cardData(bin);ext='png'}
+  if(x.card){
+   const cached=scanned.get(x.card);
+   bin=cached?.bin??await local(dirs.characters,x.card);
+   data=cached?.data??cardData(bin);ext='png';
+  }
   if(x.avatar){bin=await local(dirs.avatars,x.avatar);ext='img'}
   if(x.png){bin=Buffer.from(x.png,'base64');data=cardData(bin);ext='png'}
   if(!data||typeof data!=='object')throw Error('缺少配置');
@@ -198,6 +202,7 @@ async function tick(){
  }
  const draft=await state('draft');
  if(draft.due&&draft.due<=Date.now()){
+  await ready();
   await snapshot(draft.body,liveDirs);await fs.unlink(stateFile('draft'));
  }
  await api({op:'scan'},liveDirs);
@@ -287,25 +292,30 @@ async function api(b,d){
  if(b.op==='scan'){
   const cache=path.join(root,'.git','capsule-stamps.json');
   const prev=await read(cache),state=JSON.parse(prev?.toString()||'{}'),now=Date.now(),items=[];
-  const files=await fs.readdir(d.characters),failed=[];
+  const files=await fs.readdir(d.characters),failed=[],scanned=new Map();
   const present=new Set(files);
   for(const old of Object.keys(state))if(!present.has(old))delete state[old];
   for(const name of files){
    if(!/\.png$/i.test(name))continue;
-   const st=await fs.lstat(path.join(d.characters,name));if(!st.isFile())continue;
+   let st;
+   try{st=await fs.lstat(path.join(d.characters,name))}catch(e){if(e.code==='ENOENT')continue;throw e}
+   if(!st.isFile())continue;
    const stamp=st.size+'-'+st.mtimeMs,old=state[name];
    if(!old||old.stamp!==stamp)state[name]={stamp,first:old?.first||now,due:!prev?0:!old?now:Math.min(now+900000,(old.first||now)+3600000)};
    const r=state[name];
    if(r.due&&r.due<=now&&items.length<20){
     try{
-     cardData(await local(d.characters,name));guard(json([name]));
+     const bin=await local(d.characters,name),data=cardData(bin);
+     guard(json([name]));guard(json(data));
+     scanned.set(name,{bin,data});
      items.push({card:name,key:'library/'+name,name:name.slice(0,-4)});r.first=r.due=0;delete r.failed;
     }catch{failed.push(name);r.failed=true;r.due=now+900000}
    }
    if(!r.due)r.first=0;
   }
-  const result=items.length?await snapshot({items,note:'自动归档角色卡'},d):{changed:false};
-  await save(cache,json(state));
+  const result=items.length?await snapshot({items,note:'自动归档角色卡'},d,scanned):{changed:false};
+  const next=json(state);
+  if(prev?.toString()!==next)await save(cache,next);
   return {...result,failed,checked:items.length};
  }
  if(b.op==='backup'){
@@ -321,6 +331,7 @@ async function api(b,d){
  }
  if(b.op==='sync')return publish(true);
  if(b.op==='list'){
+  if(b.indexOnly===true)return {index:await current()};
   const cards=(await fs.readdir(d.characters)).filter(s=>s.endsWith('.png'));
   let bytes=0;for(const n of cards)bytes+=(await fs.lstat(path.join(d.characters,n))).size;
   return {cards,bytes,index:await current()};
@@ -375,7 +386,12 @@ let queue=Promise.resolve(),lastError='';
 function start(d){
  liveDirs=d;
  if(timer)return;
- timer=setInterval(()=>{queue=queue.then(tick).then(()=>{lastError=''}).catch(()=>{lastError='后台归档未完成，请检查文件和磁盘空间'})},60000);
+ let pending=false;
+ timer=setInterval(()=>{
+  if(pending)return;
+  pending=true;
+  queue=queue.then(tick).then(()=>{lastError=''}).catch(()=>{lastError='后台归档未完成，请检查分支、文件和磁盘空间'}).finally(()=>{pending=false});
+ },60000);
  timer.unref?.();
 }
 export async function init(router){

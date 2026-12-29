@@ -2,7 +2,7 @@
 
 SillyTavern 1.19.1 手机端预览版。配套前端扩展与 Node.js 服务端插件，使用独立私有 Git 工作区。参见 [产品设计](docs/PRD.md)。未在真实 Termux 设备上联调，请先用测试角色和测试私库验证。
 
-## 0.6.3 · 已安装用户更新
+## 0.6.4 · 已安装用户更新
 
 停止酒馆，在 Termux 运行以下命令，然后使用原启动脚本重启酒馆并刷新页面。
 
@@ -170,6 +170,16 @@ rollback=$(mktemp -d) && git archive c262ddd35a12bffe9dd770baff62d1d2c44ba628 | 
 
 ~~~bash
 rollback=$(mktemp -d) && git archive a814317604956f9a75b74efc5e253bcf71115f1f | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
+~~~
+
+## 0.6.4 更新与回退
+
+后台扫描在上次检查结束前跳过重复排队，未变化时不重写扫描记录。打开备份页不再逐张读取角色卡大小。到期草稿在非 main 分支上保留待处理。自动归档和恢复使用酒馆的生成状态，避免执行斜杠命令后长期误判。关闭额外保护立即对后续请求生效。
+
+回退到 0.6.3 时先停酒馆，在插件源码目录运行以下命令。只替换插件，保留数据仓库。
+
+~~~bash
+rollback=$(mktemp -d) && git archive 138d5d346617d5b55f4055dde0d86e1a7e392ddb | tar -x -C "$rollback" && bash "$rollback/install.sh" ~/SillyTavern
 ~~~
 
 ## 手机离线试用

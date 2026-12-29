@@ -403,3 +403,35 @@ test('默认不开启请求包装，生成路由不在保护名单内',async()=>
  assert.ok(wrapper.includes('return nativeFetch(input,options)'));
  assert.doesNotMatch(wrapper,/generate|chat-completions|baibaoku/);
 });
+
+test('后台扫描合并积压的定时任务，非 main 分支保留到期草稿，空扫描不重写缓存',async t=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'capsule-idle-'));
+ const cards=await fs.mkdtemp(path.join(os.tmpdir(),'capsule-images-'));
+ process.env.CAPSULE_DIR=dir;delete process.env.CAPSULE_REPO;
+ const server=await import('../server/index.mjs?idle');
+ let post,run;
+ await server.init({post:(_,fn)=>post=fn});
+ t.after(()=>server.exit());
+ const call=(op,args={},directories={characters:cards})=>new Promise(resolve=>post({user:{profile:{handle:'default-user'},directories},body:{op,...args}},{json:resolve,status(){return this}}));
+ const timer=t.mock.method(globalThis,'setInterval',fn=>{run=fn;return {}});
+ try{await call('initialize')}finally{timer.mock.restore()}
+ await call('auto',{enabled:true});await call('scan');
+ assert.ok((await call('list',{indexOnly:true},{})).index);
+ const cache=path.join(dir,'.git','capsule-stamps.json');
+ await fs.utimes(cache,1,1);
+ await call('scan');assert.equal((await fs.stat(cache)).mtimeMs,1000);
+ const file=path.join(dir,'.git','tc-draft.json');
+ const draft={due:1,body:{items:[{key:'world/queue',name:'test',data:{entries:{}}}]}};
+ await fs.writeFile(file,JSON.stringify(draft));
+ await command(dir,'switch','-c','other');
+ run();await call('storage');
+ assert.equal((await fs.readFile(file,'utf8')),JSON.stringify(draft));
+ assert.equal(await command(dir,'status','--porcelain'),'');
+ await command(dir,'switch','main');
+ const reads=t.mock.method(fs,'readdir');
+ run();run();run();
+ await call('storage');reads.mock.restore();
+ assert.equal(reads.mock.calls.filter(c=>c.arguments[0]===cards).length,1);
+ assert.ok((await call('history')).index.items['world/queue']);
+ await assert.rejects(fs.stat(file),{code:'ENOENT'});
+});
