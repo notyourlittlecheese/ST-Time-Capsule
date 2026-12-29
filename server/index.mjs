@@ -8,6 +8,7 @@ import {homedir} from 'node:os';
 import {verify,credential,transfer,urlFor,Notice} from './remote.mjs';
 import {updater} from './update.mjs';
 const update=updater();
+let updating=false;
 const run=promisify(execFile);
 export const info={id:'time-capsule',name:'时光胶囊',description:'Private local Git snapshots'};
 const trial=path.join(homedir(),'.st-capsule-trial');
@@ -205,7 +206,7 @@ async function tick(){
 }
 export function exit(){clearInterval(timer);timer=null;liveDirs=null}
 async function api(b,d){
- if(b.op==='update')return update(b);
+
  if(b.op==='storage'||b.op==='initialize'){
   const configured=!!repoSlug;
   const present=()=>existsSync(path.join(root,'.git','HEAD'));
@@ -381,6 +382,11 @@ export async function init(router){
  router.post('/action',(req,res)=>{
   const handle=process.env.CAPSULE_USER||'default-user';
   if(req.user?.profile?.handle!==handle)return res.status(403).json({error:'未授权的酒馆用户'});
+  if(req.body?.op==='update'){
+   if(updating)return res.status(409).json({error:'正在检查或安装更新，请稍候'});
+   updating=true;
+   return update(req.body).then(v=>res.json(v)).catch(e=>res.status(400).json({error:e.code?'无法读取插件安装文件':e.message.slice(0,120)})).finally(()=>{updating=false});
+  }
   start(req.user.directories);
   queue=queue.then(()=>api(req.body,req.user.directories)).then(v=>res.json(v)).catch(e=>res.status(400).json({error:e.code||e.message.includes('git ')?'文件或 Git 操作失败，请检查仓库和文件权限':e.message.slice(0,120)}));
  });

@@ -371,3 +371,26 @@ test('更新接口用树编号查询，按提交下载，未变文件不下载�
  tree.sha=commit;await assert.rejects(latest(pack,load),/编号不匹配/);
  tree.sha=treeId;tree.truncated=true;await assert.rejects(latest(pack,load),/不完整/);
 });
+
+import {readRelease,release} from '../server/update.mjs';
+import {execFileSync as runGit} from 'node:child_process';
+test('公开 Git 读取八个文件，不依赖 API；回退保留 403 来源',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tc-pack-'));
+ const git=(...args)=>{
+  const out=runGit('git',args,{cwd:dir,encoding:'utf8'});
+  return args[0]==='cat-file'?out:out.trimEnd();
+ };
+ git('init','-b','main');
+ for(const file of ['extension/core.mjs','extension/plan.mjs','extension/index.js','extension/style.css','extension/manifest.json','server/index.mjs','server/remote.mjs','server/update.mjs']){
+  await fs.mkdir(path.dirname(path.join(dir,file)),{recursive:true});
+  await fs.writeFile(path.join(dir,file),'模拟内容\n');
+ }
+ git('add','.');git('-c','user.name=Test','-c','user.email=test@localhost','commit','-m','test');
+ await fs.writeFile(path.join(dir,'.git','FETCH_HEAD'),git('rev-parse','HEAD')+'\n');
+ const result=await release({},()=>readRelease(git),assert.fail);
+ assert.equal(Object.keys(result.pack).length,8);
+ assert.equal(result.pack['extension/index.js'],'模拟内容\n');
+ const fail=async()=>{throw Error('network')};
+ assert.equal(await release({},fail,async()=>42),42);
+ await assert.rejects(release({},fail,async()=>{throw Error('api.github.com HTTP 403')}),/api.github.com HTTP 403/);
+});

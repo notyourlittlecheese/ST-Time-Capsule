@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
@@ -12,7 +13,11 @@ const version=pack=>JSON.parse(pack['extension/manifest.json']).version;
 const digest=data=>createHash('sha1').update('blob '+data.length+'\0').update(data).digest('hex');
 async function request(url){
  const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)});
- if(!res.ok)throw Error('更新源响应 '+res.status+'，请稍后再试');
+ if(!res.ok){
+  const host=new URL(url).hostname;
+  const limit=res.headers.get('x-ratelimit-remaining')==='0';
+  throw Error(host+' HTTP '+res.status+(limit?' · 请求额度已用完，请稍后重试':' · 无法读取公开插件仓库'));
+ }
  return res;
 }
 export async function latest(installed,load=request){
@@ -37,7 +42,43 @@ export async function latest(installed,load=request){
  }));
  return {pack,sha:head.sha,summary:head.commit.message.slice(0,300)};
 }
-export function updater(plugins=base,source=latest){
+export async function readRelease(git){
+ const sha=await git('rev-parse','FETCH_HEAD^{commit}');
+ if(!/^[a-f0-9]{40}$/.test(sha))throw Error('提交无效');
+ const rows=(await git('ls-tree','-r','-l',sha,'--',...files)).split('\n');
+ const pack={};
+ for(const key of files){
+  const row=rows.find(line=>line.endsWith('\t'+key));
+  const [,oid,size]=/^100644 blob ([a-f0-9]{40}) +([0-9]+)\t/.exec(row||'')||[];
+  if(!oid||Number(size)>2000000)throw Error('更新文件异常');
+  const data=await git('cat-file','blob',oid);
+  if(digest(Buffer.from(data))!==oid)throw Error('下载校验失败');
+  pack[key]=data;
+ }
+ return {pack,sha,summary:(await git('log','-1','--format=%s',sha)).slice(0,300)};
+}
+async function publicGit(){
+ const temp=await fs.mkdtemp(path.join(os.tmpdir(),'tc-public-'));
+ try{
+  const git=async(...args)=>{
+   const env={PATH:process.env.PATH,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null'};
+   for(const key of ['PREFIX','HOME','TMPDIR','LD_LIBRARY_PATH','SYSTEMROOT','SSL_CERT_FILE','HTTPS_PROXY','https_proxy'])if(process.env[key])env[key]=process.env[key];
+   const {stdout}=await exec('git',['-c','credential.helper=','-c','http.followRedirects=false',...args],{cwd:temp,env,timeout:25000,maxBuffer:3000000});
+   return args[0]==='cat-file'?stdout:stdout.trimEnd();
+  };
+  await git('init','--bare','--quiet');
+  await git('fetch','--no-tags','--depth=1','https://github.com/'+repo+'.git','refs/heads/main');
+  return await readRelease(git);
+ }finally{await fs.rm(temp,{recursive:true,force:true})}
+}
+export async function release(installed,primary=publicGit,secondary=latest){
+ try{return await primary()}
+ catch{
+  try{return await secondary(installed)}
+  catch(e){throw Error('公开仓库连接失败 · '+(/^(api.github.com|raw.githubusercontent.com) HTTP/.test(e.message)?e.message:'请检查 GitHub 网络或稍后重试'))}
+ }
+}
+export function updater(plugins=base,source=release){
  const back=path.join(plugins,'time-capsule');
  const front=path.resolve(plugins,'../public/scripts/extensions/third-party/time-capsule');
  const target=k=>path.join(k.startsWith('server/')?back:front,path.basename(k));
