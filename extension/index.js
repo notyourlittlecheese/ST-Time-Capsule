@@ -1,7 +1,7 @@
 import {getChatCompletionPreset,getPresetApplicationPromise} from '../../../openai.js';
 import {getThemeObject} from '../../../power-user.js';
 import {saveSettings} from '../../../../script.js';
-import {conflictInfo,undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
+import {manualEditor,conflictInfo,undoScope,undoRows,checkRestore,kind,resource,entryMap,patchEntry,summary,mergeResources,helperSettings,nestedSettings,reconcileScripts} from './plan.mjs';
 import {selected_world_info,world_info,updateWorldInfoSettings,getWorldInfoSettings} from '../../../world-info.js';
 import {user_avatar,setUserAvatar,getUserAvatars} from '../../../personas.js';
 import {clean,changes,merge,same,pick,selfCheck,safePreset,bundle,splitHints} from './core.mjs';
@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.2.12</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.2.13</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -634,7 +634,7 @@ async function author(){
     const g=groups[group];g.area.hidden=false;g.count.textContent=String(++g.n);
     const card=el('article','',g.area,'tc-conflict');
     el('h3',title,card);
-    const plain=!p.startsWith('拆分/')&&[old,mine,theirs].some(x=>typeof x==='string')&&[old,mine,theirs].every(x=>x===undefined||typeof x==='string');
+    const editor=manualEditor(p,old,mine,theirs),plain=editor.text;
     const split=p.startsWith('拆分/');
     const opts=split?['保留我的','手动合并']:['保留我的','采用作者','手动编辑'];
     const modes=el('div','',card,'tc-modes');
@@ -644,7 +644,7 @@ async function author(){
      select.selectedIndex=i;refresh();updateMeter();
     },modes));
     const hint=el('p','',card,'tc-help');
-    const edit=el('textarea','',card);edit.value=plain?(mine??theirs??''):JSON.stringify(mine??null,null,2);edit.rows=7;
+    const edit=el('textarea','',card);edit.value=editor.value;edit.rows=7;
     edit.setAttribute('aria-label',plain?'手动编辑正文':'手动编辑 JSON');
     const shown=el('div','',card,'tc-chosen');
     const expand=btn('展开全文',()=>{const clipped=shown.classList.toggle('tc-short');expand.textContent=clipped?'展开全文':'收起全文'},card,'tc-expand');
@@ -655,7 +655,7 @@ async function author(){
      const value=select.selectedIndex===0?mine:theirs;
      card.dataset.choice=manual?'edit':select.selectedIndex===0?'mine':'author';
      const body=typeof value==='string'?value:value?.content;
-     hint.textContent=split?'该条已拆分，需手动分配作者改动。':manual?(plain?'直接编辑正文，回车即可换行。':'请编辑完整 JSON，包括条目参数。'):theirs===undefined?'作者新版没有此项，采用作者会移除该项。':mine===undefined?'个人版没有此项，保留我的将不加入此项。':'';
+     hint.textContent=split?'该条已拆分，需手动分配作者改动。':manual?editor.hint:theirs===undefined?'作者新版没有此项，采用作者会移除该项。':mine===undefined?'个人版没有此项，保留我的将不加入此项。':'';
      hint.hidden=!hint.textContent;
      expand.hidden=manual||typeof body!=='string'||(body.length<100&&body.split('\n').length<5);
      shown.classList.toggle('tc-short',!expand.hidden);expand.textContent='展开全文';
@@ -671,7 +671,7 @@ async function author(){
     }
     if(plain){const raw=el('details','',d);el('summary','查看原始 JSON',raw);el('pre',JSON.stringify({old,mine,theirs},null,2),raw)}
     const persist=check('后续优先保留我的修改',keep.has(p),card);
-    conflicts.set(p,{select,edit,persist,plain,card});return mine;
+    conflicts.set(p,{select,edit,persist,editor,card,title});return mine;
    },links);
    if(!groups.text.n){
     const first=Object.values(groups).find(g=>g.n);
@@ -686,10 +686,15 @@ async function author(){
    updateMeter();meter.hidden=!conflicts.size;
    if(!conflicts.size)el('p','没有冲突，可以直接预览自动合并的内容。');
    const result=()=>mergeResources(a.data,b.data,c.data,(p,old,mine,theirs)=>{
-    const {select,edit,persist,plain}=conflicts.get(p);if(persist.checked)keep.add(p);else keep.delete(p);
+    const {select,edit,persist,editor,card,title}=conflicts.get(p);if(persist.checked)keep.add(p);else keep.delete(p);
     if(select.selectedIndex===0)return mine;
     if(select.selectedIndex===1&&!p.startsWith('拆分/'))return theirs;
-    return plain?edit.value:JSON.parse(edit.value);
+    try{return editor.read(edit.value)}
+    catch{
+     card.closest('.tc-group').open=true;
+     edit.focus();card.scrollIntoView({block:'center'});
+     throw Error(title+' 的 JSON 格式或类型不正确，请检查括号和引号，或切回原版本。');
+    }
    },links);
    status('正文 '+groups.text.n+' · 功能配置 '+groups.config.n+' · 附加信息 '+groups.meta.n);
    const output=el('div','',main);

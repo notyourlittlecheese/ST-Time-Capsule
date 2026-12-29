@@ -239,3 +239,20 @@ test('正文、配置和附加字段分组，不把条目开关当正文',()=>{
  assert.equal(conflictInfo('/entries/3/disable',book).group,'config');
  assert.equal(conflictInfo('/data/alternate_greetings/1').group,'text');
 });
+
+import {manualEditor} from '../extension/plan.mjs';
+test('整条冲突个人版缺失，直接编辑作者正文并保留参数',()=>{
+ const old={uid:10,content:'old'},author={uid:10,content:'new',disable:false,groupWeight:100,extensions:{x:1}};
+ for(const missing of [undefined,null]){
+  const editor=manualEditor('/entries/10',old,missing,author);
+  assert.equal(editor.value,'new');
+  assert.match(editor.hint,/作者新版/);
+  const text='看了看\n"引用"';
+  assert.deepEqual(editor.read(text),{...author,content:text});
+  assert.equal(author.content,'new');
+  assert.deepEqual(mergeResources({entries:{10:old}},{entries:{}},{entries:{10:author}},(p,a,b,c)=>manualEditor(p,a,b,c).read(text)),{entries:{10:{...author,content:text}}});
+ }
+ assert.equal(manualEditor('/entries/10',old,old,undefined).value,'old');
+ assert.equal(manualEditor('/entries/10/content','old',null,'new').read('正文'),'正文');
+ assert.throws(()=>manualEditor('/extensions',{}, {},{}).read('null看了看'));
+});

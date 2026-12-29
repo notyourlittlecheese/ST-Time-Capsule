@@ -1,4 +1,22 @@
 import {clean,same,merge,pick} from './core.mjs';
+export function manualEditor(path,old,mine,theirs){
+ const candidates=[mine,theirs,old];
+ const seed=mine??theirs??old;
+ const source=mine!=null?'我的版本':theirs!=null?'作者新版':'共同原版';
+ const entry=/^\/entries\/[^/]+$/.test(path);
+ if(entry&&seed&&typeof seed.content==='string'&&!Array.isArray(seed)){
+  return {text:true,value:seed.content,hint:'以'+source+'为底稿，只改正文，保留该版条目参数。'+(mine==null?'保存后会加入个人版。':''),
+   read:value=>({...seed,content:value})};
+ }
+ if(!path.startsWith('拆分/')&&typeof seed==='string'&&candidates.every(x=>x==null||typeof x==='string')){
+  return {text:true,value:seed,hint:'以'+source+'为底稿，可直接回车换行。',read:value=>value};
+ }
+ return {text:false,value:JSON.stringify(seed??null,null,2),hint:'请编辑完整 JSON，保留原有数据类型。',read:value=>{
+  const data=JSON.parse(value);
+  if(seed!=null&&(data===null||typeof data!==typeof seed||Array.isArray(seed)!==Array.isArray(data)))throw Error('类型错误');
+  return data;
+ }};
+}
 export const kind=k=>k.replace(/^folder\/[^/]+\//,'').split('/')[0];
 export const resource=k=>k.replace(/^folder\/[^/]+\//,'');
 export function helperSettings(e){
