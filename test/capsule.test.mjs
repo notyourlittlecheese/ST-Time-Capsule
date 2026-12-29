@@ -394,3 +394,12 @@ test('公开 Git 读取八个文件，不依赖 API；回退保留 403 来源',a
  assert.equal(await release({},fail,async()=>42),42);
  await assert.rejects(release({},fail,async()=>{throw Error('api.github.com HTTP 403')}),/api.github.com HTTP 403/);
 });
+
+test('默认不开启请求包装，生成路由不在保护名单内',async()=>{
+ const src=await fs.readFile(new URL('../extension/index.js',import.meta.url),'utf8');
+ const guard=src.indexOf("if(localStorage.getItem('tc-intercept-v1')==='yes'");
+ assert.ok(guard>0&&guard<src.indexOf('window.fetch='));
+ const wrapper=src.slice(src.indexOf('window.fetch='),src.indexOf('async function protect'));
+ assert.ok(wrapper.includes('return nativeFetch(input,options)'));
+ assert.doesNotMatch(wrapper,/generate|chat-completions|baibaoku/);
+});

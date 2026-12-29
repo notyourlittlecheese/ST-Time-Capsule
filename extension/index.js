@@ -24,7 +24,7 @@ async function api(op,fields={}){
  finally{clearTimeout(timer)}
 }
 const panel=document.createElement('dialog');panel.onclose=()=>panel.querySelectorAll('.tc-reader').forEach(x=>x.remove());panel.id='tc-panel';
-panel.innerHTML='<header><strong>时光胶囊 · 0.6.2</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
+panel.innerHTML='<header><strong>时光胶囊 · 0.6.3</strong><button>关闭</button></header><nav></nav><main></main><output>本地历史 · Git 同步</output><footer></footer>';
 document.body.append(panel);
 const $=s=>panel.querySelector(s),main=$('main'),foot=$('footer');
 $('header button').onclick=()=>panel.close();
@@ -825,9 +825,17 @@ async function settings(){
  if(info.pendingCards)el('p','等待归档的角色卡 · '+info.pendingCards+' 张');
  if(info.failed?.length)el('p','读取失败，稍后重试 · '+info.failed.join('、'));
  const auto=check('自动归档新卡、角色变更与已保存配置',info.enabled);
+ const intercept=check('额外保护 · 覆盖或删除前备份',localStorage.getItem('tc-intercept-v1')==='yes');
+ intercept.disabled=!auto.checked;
+ intercept.onchange=()=>{
+  localStorage.setItem('tc-intercept-v1',intercept.checked?'yes':'no');
+  status('额外保护开关下次打开页面生效，聊天时无需刷新');
+ };
+ el('p','默认不接管网络请求。额外保护会包装浏览器 fetch，和后台生成扩展共用时建议关闭。关闭后仍按分钟扫描新卡，覆盖或删除前请手动备份。',main,'tc-help');
  auto.onchange=async()=>{try{
   if(!auto.checked&&!confirm('关闭时会先保存并尝试同步排队中的配置，继续吗？')){auto.checked=true;return}
   await api('auto',{enabled:auto.checked});localStorage.setItem(config,auto.checked?'yes':'no');
+  intercept.disabled=!auto.checked;
   if(auto.checked){await api('scan');dirty()}
  }catch(e){status(e.message)}};
  el('p','首次扫描只建立基准。服务端每分钟检查角色卡，已保存的配置由前端送入本地队列。停改 15 分钟归档，持续编辑约 60 分钟归档。');
@@ -857,17 +865,30 @@ if(settingsHost){
  open.id='tc-settings-launch';open.style.cssText='display:flex;align-items:center;justify-content:center;white-space:nowrap;width:100%;min-height:42px;margin:6px 0';
 }
 if(launch.parentElement===document.body)launch.style.cssText='position:fixed;right:12px;bottom:64px;z-index:1001';
-let staging,restoring=false;
+let staging,restoring=false,collecting=false,generating=false;
+function busyGenerating(){
+ const c=ctx(),stop=document.querySelector('#mes_stop');
+ return generating||c.isGenerating===true||c.is_send_press===true||c.streamingProcessor?.isFinished===false||!!(stop?.getClientRects().length&&getComputedStyle(stop).visibility!=='hidden');
+}
+for(const [name,on] of [['GENERATION_STARTED',true],['GENERATION_ENDED',false],['GENERATION_STOPPED',false]]){
+ const event=ctx().eventTypes[name];
+ if(event)ctx().eventSource.on(event,(_type,_options,dryRun)=>{if(!dryRun)generating=on});
+}
 async function stage(){
  if(restoring||localStorage.getItem(config)!=='yes')return;
+ if(busyGenerating()||collecting){dirty(15000);return}
+ collecting=true;
+ try{
  const context=JSON.stringify([role()?.avatar,user_avatar]);
  const items=await collect(choices().filter(x=>!x.optional||x.avatar||x.world));
  if(restoring||context!==JSON.stringify([role()?.avatar,user_avatar]))return;
+ if(busyGenerating()){dirty(15000);return}
  await api('draft',{body:{items,context,note:'自动保存配置'}});
+ }finally{collecting=false}
 }
-function dirty(){
+function dirty(delay){
  if(restoring||localStorage.getItem(config)!=='yes')return;
- clearTimeout(staging);staging=setTimeout(()=>stage().catch(e=>status(e.message)),2500);
+ clearTimeout(staging);staging=setTimeout(()=>stage().catch(e=>status(e.message)),delay===15000?15000:2500);
 }
 for(const name of ['WORLDINFO_UPDATED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTER','WORLDINFO_SETTINGS_UPDATED','PERSONA_CHANGED','SETTINGS_UPDATED','CHARACTER_EDITED']){
  const event=ctx().eventTypes[name];if(event)ctx().eventSource.on(event,dirty);
@@ -875,7 +896,8 @@ for(const name of ['WORLDINFO_UPDATED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTE
 api('storage').then(async s=>{if(!s.ready){localStorage.setItem(config,'no');return}const x=await api('diagnostics');localStorage.setItem(config,x.enabled?'yes':'no');if(x.enabled)await api('scan')}).catch(e=>status(e.message));
 
 
-// Intercept only the same-origin mutation routes used by ST 1.19.1.
+// Opt in per browser. By default leave the host's fetch chain untouched.
+if(localStorage.getItem('tc-intercept-v1')==='yes'&&localStorage.getItem(config)==='yes'){
 const nativeFetch=window.fetch.bind(window);
 let imports=new Set(),batchTimer;
 async function flushImports(){
@@ -884,10 +906,13 @@ async function flushImports(){
  try{show(await api('backup',{items:batch.map(cardItem),note:'导入角色卡'}))}
  catch(e){status('导入后归档失败 · '+e.message);window.toastr?.warning('时光胶囊未完成归档，请手动检查')}
 }
-window.fetch=async function(input,options){
+window.fetch=function(input,options){
  if(restoring||localStorage.getItem(config)!=='yes'||typeof input!=='string'||options?.method?.toUpperCase()!=='POST')return nativeFetch(input,options);
  const url=new URL(input,location.href),route=url.pathname;
  if(url.origin!==location.origin||!['/api/characters/import','/api/characters/delete','/api/worldinfo/delete','/api/presets/delete','/api/presets/save'].includes(route))return nativeFetch(input,options);
+ return protect(input,options,route);
+};
+async function protect(input,options,route){
  const body=options.body;
  let item;
  try{
@@ -926,4 +951,5 @@ window.fetch=async function(input,options){
   }catch{status('等待服务端扫描新卡')}
  }
  return response;
-};
+}
+}
